@@ -47,15 +47,17 @@ void GpuSubmitTimer::destroy() {
   device = VK_NULL_HANDLE;
 }
 
-void GpuSubmitTimer::mark_begin(VkCommandBuffer cmd, uint32_t first_query) const {
+void GpuSubmitTimer::mark_begin(VkCommandBuffer cmd, uint32_t first_query,
+                                VkPipelineStageFlagBits stage) const {
   if (!timestamps) return;
   vkCmdResetQueryPool(cmd, pool, first_query, 2);
-  vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, pool, first_query);
+  vkCmdWriteTimestamp(cmd, stage, pool, first_query);
 }
 
-void GpuSubmitTimer::mark_end(VkCommandBuffer cmd, uint32_t first_query) const {
+void GpuSubmitTimer::mark_end(VkCommandBuffer cmd, uint32_t first_query,
+                              VkPipelineStageFlagBits stage) const {
   if (!timestamps) return;
-  vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, pool, first_query + 1);
+  vkCmdWriteTimestamp(cmd, stage, pool, first_query + 1);
 }
 
 std::optional<double> GpuSubmitTimer::gpu_milliseconds(uint32_t first_query) {
@@ -91,7 +93,7 @@ void GpuSubmitTimer::report(const char* pass, uint32_t first_query,
     ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submit_time)
              .count();
     if (!logged_fallback) {
-      std::cout << "MoltenVK rejected timestamp queries; timing submits with a fence\n";
+      std::cout << "MoltenVK rejected timestamp queries; timing submits as cpu-queue\n";
       logged_fallback = true;
     }
   }
@@ -99,7 +101,7 @@ void GpuSubmitTimer::report(const char* pass, uint32_t first_query,
   std::ostringstream text;
   text << std::fixed << std::setprecision(3) << ms;
   std::cout << pass << ' ' << text.str() << " ms";
-  if (used_fence) std::cout << " (fence)";
+  if (used_fence) std::cout << " (cpu-queue)";
   std::cout << std::endl;
 }
 

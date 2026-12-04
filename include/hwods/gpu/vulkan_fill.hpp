@@ -8,10 +8,13 @@ struct GLFWwindow;
 
 namespace hwods {
 
-/// Week-1: GLFW window + Vulkan compute fill of the swapchain.
+/// GLFW window + Vulkan compute fill of the swapchain.
+/// Once at startup, uploads the week-3 Pass B stub (`u = 1 - midpoint_x`) and
+/// dispatches pass_c.comp into an RG32F field. The window still presents fill.comp.
 class VulkanFillApp {
  public:
-  explicit VulkanFillApp(int width = 1280, int height = 720);
+  // explicit VulkanFillApp(int width = 720, int height = 720);
+  explicit VulkanFillApp(int width = 720, int height = 720);
   ~VulkanFillApp();
 
   VulkanFillApp(const VulkanFillApp&) = delete;

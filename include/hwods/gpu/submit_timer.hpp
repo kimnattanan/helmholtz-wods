@@ -16,11 +16,14 @@ class GpuSubmitTimer {
             uint32_t query_count);
   void destroy();
 
-  void mark_begin(VkCommandBuffer cmd, uint32_t first_query) const;
-  void mark_end(VkCommandBuffer cmd, uint32_t first_query) const;
+  void mark_begin(VkCommandBuffer cmd, uint32_t first_query,
+                  VkPipelineStageFlagBits stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT) const;
+  void mark_end(VkCommandBuffer cmd, uint32_t first_query,
+                VkPipelineStageFlagBits stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT) const;
 
   /// After the submit fence has signaled. Prints milliseconds.
-  /// Falls back to the CPU interval since `submit_time` when timestamp queries are rejected.
+  /// Falls back to the CPU interval since `submit_time` when timestamp queries are rejected,
+  /// and labels that line `cpu-queue` so it is not reported as a GPU timestamp.
   void report(const char* pass, uint32_t first_query,
               std::chrono::steady_clock::time_point submit_time);
 

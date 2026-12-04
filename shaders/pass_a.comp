@@ -259,7 +259,7 @@ bool in_source_tile(vec2 p){
     return p.x >= co_edge.tile_min.x && p.x <= co_edge.tile_max.x && p.y >= co_edge.tile_min.y && p.y <= co_edge.tile_max.y;
 }
 
-uint co_edge_walk_seed(uint slot, uint walk_index) {
+uint mix_seed(uint slot, uint walk_index) {
   uint s = frame.seed + slot;             // 1. bucket seed from plan-w3.md ("seed0 + slot")
   s = s * 1664525u + 1013904223u;    // 2. mix slot so (slot=0, walk=1) != (slot=1, walk=0)
   s += walk_index;                   // 3. offset by walk_index inside the bucket
@@ -275,7 +275,7 @@ void main() {
     uint walk_id = id % frame.walks_per_bucket;
     if (slot >= frame.slot_count) return;
     
-    seed = co_edge_walk_seed(slot, walk_id);
+    seed = mix_seed(slot, walk_id);
 
     co_edge = co_edges[slot];
     for (int i = 0; i < frame.slot_count; ++i) {
@@ -330,25 +330,5 @@ void main() {
             update_histogram(slot, frame.slot_count, vec2(total_weight * (1.0 - p.x / frame.tank_size.x), 0.0));
             break;
         };
-
-        // check if hit another co-edge
-        // uint other = 0u;
-        // bool hit = false;
-        // for (uint t = 0u; t < frame.slot_count; ++t) if (t != slot) {
-        //     CoEdge e = co_edges[t];
-        //     vec2 ab = e.b - e.a;
-        //     float len2 = dot(ab, ab);
-        //     float u = clamp(dot(p - e.a, ab) / len2, 0.0, 1.0);
-        //     vec2 closest = e.a + ab * u;
-        //     if (distance(p, closest) <= frame.eps) {
-        //         other = t;
-        //         hit = true;
-        //         break;
-        //     }
-        // }
-        // if (hit) {
-        //     update_histogram(slot, other, vec2(total_weight, 0.0));
-        //     break;
-        // }
     }
 }

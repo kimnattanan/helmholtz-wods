@@ -668,13 +668,6 @@ void run_pass_a_demo() {
   float rmse = relative_rmse_complex(gpu_bins_complex, cpu_bins_complex);
   std::cout << "rmse = " << rmse << '\n';
   if(rmse > 1e-2f) throw std::runtime_error("Pass A histogram disagrees with CPU SDF (rmse > 1e-2)");
-
-  // std::cout << "bins = "<<bins.size()<<'\n';
-  // for(int i=0,id=0;i<params.slot_count;++i){
-  //   for(int j=0;j<=params.slot_count;++j,++id){
-  //     std::cout << bins[id][0] << "," << bins[id][1] << " \n"[j==params.slot_count];
-  //   }
-  // }
 }
 
 }  // namespace hwods
