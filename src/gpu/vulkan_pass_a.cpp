@@ -1,6 +1,8 @@
 #include "hwods/gpu/vulkan_pass_a.hpp"
 #include "hwods/algo/sdf.hpp"
 #include "hwods/algo/tiles.hpp"
+#include "hwods/algo/walk_on_stars.hpp"
+#include "hwods/eval/rmse.hpp"
 #include "hwods/gpu/submit_timer.hpp"
 
 #include <vulkan/vulkan.h>
@@ -624,6 +626,8 @@ void run_pass_a_demo() {
   const uint32_t histogram_bins = params.slot_count * (params.slot_count + 1u);
   std::cout << "Pass A slots = " << params.slot_count << " bins = " << histogram_bins << "\n";
 
+  // run gpu pass a
+
   VulkanPassA pass;
   const std::vector<PassABin> bins_raw =
       pass.dispatch(params, scene.obstacles, grid, histogram_bins);
@@ -638,22 +642,39 @@ void run_pass_a_demo() {
     };
   }
 
-  std::cout << "bins = "<<bins.size()<<'\n';
-  for(int i=0,id=0;i<params.slot_count;++i){
-    for(int j=0;j<=params.slot_count;++j,++id){
-      std::cout << bins[id][0] << "," << bins[id][1] << " \n"[j==params.slot_count];
-    }
+  // run cpu pass a
+
+  PassAHistogram cpu_bins = hwods::build_pass_a_histogram(scene, grid, hwods::WalkConfig{
+    .k = params.k,
+    .max_steps = params.max_steps,
+    .eps = params.eps,
+    .helmholtz = true,
+    .radius_cap = params.radius_cap,
+  }, params.walks_per_bucket, params.seed);
+
+  // calculate rmse
+
+  std::vector<Complex32> gpu_bins_complex(bins.size());
+  for(int i=0;i<gpu_bins_complex.size();++i){
+    gpu_bins_complex[i] = Complex32{bins[i][0], bins[i][1]};
   }
+  std::vector<Complex32> cpu_bins_complex(bins.size());
+  for(int i=0,id=0;i<params.slot_count;++i){
+    for(int j=0;j<params.slot_count;++j,++id){
+      cpu_bins_complex[id] = cpu_bins.q_at(i, j);
+    }
+    cpu_bins_complex[id++] = cpu_bins.b[i];
+  }
+  float rmse = relative_rmse_complex(gpu_bins_complex, cpu_bins_complex);
+  std::cout << "rmse = " << rmse << '\n';
+  if(rmse > 1e-2f) throw std::runtime_error("Pass A histogram disagrees with CPU SDF (rmse > 1e-2)");
 
-  /*
-
-throw std::runtime_error(
-  "Pass A histogram disagrees with CPU SDF (got " + std::to_string(bins[0].re) + ", " +
-  std::to_string(bins[0].im) + " expected " + std::to_string(expected_distance) + ", " +
-  std::to_string(expected_count) + ")"
-);
-
-  */
+  // std::cout << "bins = "<<bins.size()<<'\n';
+  // for(int i=0,id=0;i<params.slot_count;++i){
+  //   for(int j=0;j<=params.slot_count;++j,++id){
+  //     std::cout << bins[id][0] << "," << bins[id][1] << " \n"[j==params.slot_count];
+  //   }
+  // }
 }
 
 }  // namespace hwods
