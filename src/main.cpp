@@ -9,8 +9,7 @@ int main(int argc, char** argv) {
   std::cout << "helmholtz-wods — Walk on Decomposed Subdomains (C++)\n";
   try {
     if (argc > 1 && std::string(argv[1]) == "--pass-a") {
-      const hwods::PassABin bin = hwods::run_pass_a_demo();
-      std::cout << "Pass A weights[0] = (" << bin.re << ", " << bin.im << ")\n";
+      hwods::run_pass_a_demo();
       return 0;
     }
     std::cout << "Week 1: compute dispatch fill (Pass A/C/D come online W2–W4)\n";

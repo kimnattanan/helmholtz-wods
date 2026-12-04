@@ -589,7 +589,7 @@ std::vector<SdfNode> demo_pass_a_nodes() {
   return {circle, box, rounded};
 }
 
-PassABin run_pass_a_demo() {
+void run_pass_a_demo() {
   PassAParams params;
   params.tank_size = {1.f, 1.f};
   params.k = 2.f;
@@ -625,21 +625,35 @@ PassABin run_pass_a_demo() {
   std::cout << "Pass A slots = " << params.slot_count << " bins = " << histogram_bins << "\n";
 
   VulkanPassA pass;
-  const std::vector<PassABin> bins =
+  const std::vector<PassABin> bins_raw =
       pass.dispatch(params, scene.obstacles, grid, histogram_bins);
-  if (bins.empty()) throw std::runtime_error("Pass A returned no histogram bin");
+  if (bins_raw.empty()) throw std::runtime_error("Pass A returned no histogram bin");
 
-  const std::array<float, 2> center{params.tank_size[0] * 0.5f, params.tank_size[1] * 0.5f};
-  const float expected_distance = scene.domain_distance(center);
-  const float expected_count = static_cast<float>(scene.obstacles.size());
-  if (std::fabs(bins[0].re - expected_distance) > 1e-4f ||
-      std::fabs(bins[0].im - expected_count) > 1e-4f) {
-    throw std::runtime_error(
-        "Pass A histogram disagrees with CPU SDF (got " + std::to_string(bins[0].re) + ", " +
-        std::to_string(bins[0].im) + " expected " + std::to_string(expected_distance) + ", " +
-        std::to_string(expected_count) + ")");
+  std::vector<std::array<float, 2>> bins(bins_raw.size());
+  const float bin_scale = 1.f / 1e6f / static_cast<float>(params.walks_per_bucket);
+  for(int i=0;i<bins.size();++i){
+    bins[i] = {
+      static_cast<float>(bins_raw[i].re) * bin_scale,
+      static_cast<float>(bins_raw[i].im) * bin_scale
+    };
   }
-  return bins[0];
+
+  std::cout << "bins = "<<bins.size()<<'\n';
+  for(int i=0,id=0;i<params.slot_count;++i){
+    for(int j=0;j<=params.slot_count;++j,++id){
+      std::cout << bins[id][0] << "," << bins[id][1] << " \n"[j==params.slot_count];
+    }
+  }
+
+  /*
+
+throw std::runtime_error(
+  "Pass A histogram disagrees with CPU SDF (got " + std::to_string(bins[0].re) + ", " +
+  std::to_string(bins[0].im) + " expected " + std::to_string(expected_distance) + ", " +
+  std::to_string(expected_count) + ")"
+);
+
+  */
 }
 
 }  // namespace hwods

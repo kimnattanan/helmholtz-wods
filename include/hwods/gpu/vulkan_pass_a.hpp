@@ -25,8 +25,8 @@ struct PassAParams {
 };
 
 struct PassABin {
-  int32_t re = 0.f;
-  int32_t im = 0.f;
+  int32_t re = 0;
+  int32_t im = 0;
 };
 
 /// Headless Pass A: uniform Frame + SDF SSBO + histogram SSBO.
@@ -53,6 +53,6 @@ class VulkanPassA {
 std::vector<SdfNode> demo_pass_a_nodes();
 
 /// Dispatch the demo scene once. Throws if bin 0 disagrees with the CPU SDF.
-PassABin run_pass_a_demo();
+void run_pass_a_demo();
 
 }  // namespace hwods

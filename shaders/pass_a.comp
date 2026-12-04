@@ -59,6 +59,7 @@ const int kZeroNeumann = 1;   // obstacle
 
 uint seed;
 CoEdge co_edge; // current co-edge
+int source_slots[4] = {-1, -1, -1, -1};// left, right, bottom, top; -1: empty edge
 
 // the current co-edge to the source tile
 // 0: left/bottom, 1: right/top
@@ -130,22 +131,20 @@ float tank_wall_distance(vec2 p) {
     );
 }
 
-float source_tile_distance(vec2 p) {
-    if (drop_start_edge) {
-        return co_edge.kind == 0u ?
-            min(
-                (start_edge == 1u ? p.x - co_edge.tile_min.x : co_edge.tile_max.x - p.x),
-                min(p.y - co_edge.tile_min.y, co_edge.tile_max.y - p.y)
-            ) :
-            min(
-                min(p.x - co_edge.tile_min.x, co_edge.tile_max.x - p.x),
-                (start_edge == 1u ? p.y - co_edge.tile_min.y : co_edge.tile_max.y - p.y)
-            );
-    }
-    return min(
-        min(p.x - co_edge.tile_min.x, co_edge.tile_max.x - p.x),
-        min(p.y - co_edge.tile_min.y, co_edge.tile_max.y - p.y)
+uvec4 source_tile_distance(vec2 p, out vec4 d) {
+    d = vec4(
+        p.x - co_edge.tile_min.x,
+        co_edge.tile_max.x - p.x,
+        p.y - co_edge.tile_min.y,
+        co_edge.tile_max.y - p.y
     );
+    uvec4 id = uvec4(0, 1, 2, 3);
+    if (d[0] > d[1]) d = vec4(d[1], d[0], d[2], d[3]), id = uvec4(id[1], id[0], id[2], id[3]);
+    if (d[2] > d[3]) d = vec4(d[0], d[1], d[3], d[2]), id = uvec4(id[0], id[1], id[3], id[2]);
+    if (d[0] > d[2]) d = vec4(d[2], d[1], d[0], d[3]), id = uvec4(id[2], id[1], id[0], id[3]);
+    if (d[1] > d[3]) d = vec4(d[0], d[3], d[2], d[1]), id = uvec4(id[0], id[3], id[2], id[1]);
+    if (d[1] > d[2]) d = vec4(d[0], d[2], d[1], d[3]), id = uvec4(id[0], id[2], id[1], id[3]);
+    return id;
 }
 
 float domain_distance(vec2 p) {
@@ -200,7 +199,9 @@ vec2 sample_direction() {
     return vec2(cos(theta), sin(theta));
 }
 
-bool walk_step(vec2 p, out vec2 to, out float radius, out float weight, out int boundary) {
+bool walk_step(vec2 p, out vec2 to, out float radius, out float weight, out int boundary, out int other_slot) {
+    other_slot = -1;
+
     float dist_p;
     vec2 grad_p;
     int boundary_p;
@@ -214,7 +215,20 @@ bool walk_step(vec2 p, out vec2 to, out float radius, out float weight, out int 
     }
 
     radius = min(dist_p, frame.radius_cap);
-    radius = min(radius, source_tile_distance(p));
+    vec4 source_edge_dist;
+    uvec4 source_edge_id = source_tile_distance(p, source_edge_dist);
+    for (uint i = 0; i < 4; ++i) {
+        int slot = source_slots[source_edge_id[i]];
+        if (drop_start_edge && slot == co_edge.slot) continue;
+        if (slot != -1 && source_edge_dist[i] < frame.eps) {
+            to = p;
+            weight = 1.0;
+            boundary = kNoHit;
+            other_slot = slot;
+            return true;
+        }
+        radius = min(radius, source_edge_dist[i]);
+    }
     if (!step_weight(radius, weight)) return false;
     
     const vec2 dir = sample_direction();
@@ -241,6 +255,10 @@ void update_histogram(uint s, uint t, vec2 w) {
     atomicAdd(bins[bin].y, int(round(w.y * 1e6)));
 }
 
+bool in_source_tile(vec2 p){
+    return p.x >= co_edge.tile_min.x && p.x <= co_edge.tile_max.x && p.y >= co_edge.tile_min.y && p.y <= co_edge.tile_max.y;
+}
+
 void main() {
     // TODO(W3): WoS × 1/J0 into Histogram for this co-edge bucket.
     uint id = gl_GlobalInvocationID.x;
@@ -251,6 +269,15 @@ void main() {
     seed = frame.seed + slot + walk_id;
 
     co_edge = co_edges[slot];
+    for (int i = 0; i < frame.slot_count; ++i) {
+        if(co_edges[i].kind == 0u) {
+            if (in_source_tile(co_edges[i].a + vec2(frame.eps, frame.eps))) source_slots[0] = i;
+            else if (in_source_tile(co_edges[i].a + vec2(-frame.eps, frame.eps))) source_slots[1] = i;
+        } else {
+            if (in_source_tile(co_edges[i].a + vec2(frame.eps, frame.eps))) source_slots[2] = i;
+            else if (in_source_tile(co_edges[i].a + vec2(frame.eps, -frame.eps))) source_slots[3] = i;
+        }
+    }
 
     vec2 p = mix(co_edge.a, co_edge.b, unit_random());
     if (co_edge.kind == 0u) {
@@ -281,9 +308,14 @@ void main() {
         float radius;
         float weight;
         int boundary;
-        if (!walk_step(p, to, radius, weight, boundary)) break;
+        int other_slot;
+        if (!walk_step(p, to, radius, weight, boundary, other_slot)) break;
         total_weight *= weight;
         p = to;
+        if (other_slot != -1) {
+            update_histogram(slot, other_slot, vec2(total_weight, 0.0));
+            break;
+        }
         if (boundary == kZeroNeumann) continue;
         if (boundary == kDirichlet) {
             update_histogram(slot, frame.slot_count, vec2(total_weight * (1.0 - p.x / frame.tank_size.x), 0.0));
@@ -291,23 +323,23 @@ void main() {
         };
 
         // check if hit another co-edge
-        uint other = 0u;
-        bool hit = false;
-        for (uint t = 0u; t < frame.slot_count; ++t) if (t != slot) {
-            CoEdge e = co_edges[t];
-            vec2 ab = e.b - e.a;
-            float len2 = dot(ab, ab);
-            float u = clamp(dot(p - e.a, ab) / len2, 0.0, 1.0);
-            vec2 closest = e.a + ab * u;
-            if (distance(p, closest) <= frame.eps) {
-                other = t;
-                hit = true;
-                break;
-            }
-        }
-        if (hit) {
-            update_histogram(slot, other, vec2(total_weight, 0.0));
-            break;
-        }
+        // uint other = 0u;
+        // bool hit = false;
+        // for (uint t = 0u; t < frame.slot_count; ++t) if (t != slot) {
+        //     CoEdge e = co_edges[t];
+        //     vec2 ab = e.b - e.a;
+        //     float len2 = dot(ab, ab);
+        //     float u = clamp(dot(p - e.a, ab) / len2, 0.0, 1.0);
+        //     vec2 closest = e.a + ab * u;
+        //     if (distance(p, closest) <= frame.eps) {
+        //         other = t;
+        //         hit = true;
+        //         break;
+        //     }
+        // }
+        // if (hit) {
+        //     update_histogram(slot, other, vec2(total_weight, 0.0));
+        //     break;
+        // }
     }
 }
