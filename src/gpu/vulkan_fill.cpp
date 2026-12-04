@@ -1,9 +1,10 @@
 #include "hwods/gpu/vulkan_fill.hpp"
 #include "hwods/gpu/submit_timer.hpp"
+#include "hwods/gpu/vulkan_pass_a.hpp"
 
+#include "hwods/algo/pass_b.hpp"
 #include "hwods/algo/sdf.hpp"
 #include "hwods/algo/tiles.hpp"
-#include "hwods/eval/laplace.hpp"
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -277,6 +278,9 @@ struct VulkanFillApp::Impl {
   VkDescriptorSet pass_a_set = VK_NULL_HANDLE;
   uint32_t pass_a_query = 0;
   uint32_t pass_a_groups = 1;
+  uint32_t pass_a_slots = 0;
+  uint32_t pass_a_walks = 0;
+  void* pass_a_histogram_mapped = nullptr;
   bool pass_a_pending = true;
   bool reported_startup = false;
 
@@ -308,7 +312,7 @@ struct VulkanFillApp::Impl {
     create_swapchain();
     create_storage_and_pipeline();
     create_frames();
-    upload_pass_b_stub();
+    create_interface_buffer();
     create_pass_c();
     create_pass_a();
     create_pass_d();
@@ -669,10 +673,9 @@ struct VulkanFillApp::Impl {
     interface_bytes = 0;
   }
 
-  // Week-3 stand-in for (I − Q) u = b. Same circle+box 4×4 grid as Pass A.
-  // Each slotted co-edge gets the empty-tank value at its midpoint. Replace
-  // these floats with the real solve later; the buffer layout stays vec2 per slot.
-  void upload_pass_b_stub() {
+  // Circle+box 4×4 grid. The buffer stays one vec2 per histogram_slot.
+  // Pass A fills it: unpack the GPU bins, solve (I − Q) u = b, then copy.
+  void create_interface_buffer() {
     const std::array<float, 2> tank{1.f, 1.f};
     pass_scene = make_circle_box_scene(tank[0], tank[1]);
     pass_grid = TileGrid::build(
@@ -695,35 +698,11 @@ struct VulkanFillApp::Impl {
       throw std::runtime_error("circle+box scene produced no slotted co-edges");
     }
 
-    struct Value {
-      float re;
-      float im;
-    };
-    static_assert(sizeof(Value) == 8, "InterfaceValues vec2 stride must be 8");
-
-    const auto started = std::chrono::steady_clock::now();
-    std::vector<Value> u(grid.histogram_slots, Value{0.f, 0.f});
-    std::vector<uint8_t> written(grid.histogram_slots, 0);
-    for (const CoEdge& edge : grid.co_edges) {
-      if (!edge.histogram_slot) continue;
-      const uint32_t slot = *edge.histogram_slot;
-      if (slot >= u.size()) {
-        throw std::runtime_error("co-edge slot is outside the interface buffer");
-      }
-      const float mid_x = 0.5f * (edge.a[0] + edge.b[0]);
-      u[slot] = {dirichlet_on_boundary(mid_x, 0.f, tank[0]), 0.f};
-      written[slot] = 1;
-    }
-    for (uint8_t flag : written) {
-      if (!flag) throw std::runtime_error("a histogram slot has no co-edge");
-    }
-    const double ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
-            .count();
+    static_assert(sizeof(Complex32) == 8, "InterfaceValues vec2 stride must be 8");
 
     destroy_interface_buffer();
     interface_slots = grid.histogram_slots;
-    interface_bytes = sizeof(Value) * u.size();
+    interface_bytes = sizeof(Complex32) * interface_slots;
 
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     info.size = interface_bytes;
@@ -748,10 +727,37 @@ struct VulkanFillApp::Impl {
     if (vkMapMemory(device, interface_memory, 0, req.size, 0, &interface_mapped) != VK_SUCCESS) {
       throw std::runtime_error("interface buffer map failed");
     }
-    std::memcpy(interface_mapped, u.data(), static_cast<std::size_t>(interface_bytes));
+    std::memset(interface_mapped, 0, static_cast<std::size_t>(interface_bytes));
+  }
 
-    std::cout << "Pass B stub: " << interface_slots
-              << " interface values, u = (1 - midpoint_x, 0)\n";
+  // GPU Pass A has finished. Solve on the CPU and publish u before Pass C.
+  void upload_solved_interface() {
+    if (!pass_a_histogram_mapped || !interface_mapped) {
+      throw std::runtime_error("Pass B needs the Pass A histogram and the interface buffer");
+    }
+    if (pass_a_slots == 0 || pass_a_walks == 0 || pass_a_slots != interface_slots) {
+      throw std::runtime_error("Pass A slot count does not match the interface buffer");
+    }
+
+    const uint32_t bin_count = pass_a_slots * (pass_a_slots + 1u);
+    std::vector<PassABin> bins(bin_count);
+    std::memcpy(bins.data(), pass_a_histogram_mapped, sizeof(PassABin) * bins.size());
+
+    const auto started = std::chrono::steady_clock::now();
+    const PassAHistogram hist =
+        unpack_pass_a_fixed_bins(bins, pass_a_slots, pass_a_walks);
+    const PassBResult pass_b = solve_pass_b(hist);
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
+            .count();
+    if (!pass_b.ok || pass_b.interface_values.size() != pass_a_slots) {
+      throw std::runtime_error("Pass B (I - Q) u = b was singular or non-finite");
+    }
+
+    std::memcpy(interface_mapped, pass_b.interface_values.data(),
+                sizeof(Complex32) * pass_b.interface_values.size());
+    std::cout << "Pass B solved " << pass_a_slots << " interface values, residual "
+              << pass_b.relative_residual << "\n";
     std::cout << std::fixed << std::setprecision(3) << "pass-b " << ms << " ms (fence)\n";
   }
 
@@ -1077,6 +1083,16 @@ struct VulkanFillApp::Impl {
     timer.mark_begin(cmd, pass_a_query, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     vkCmdDispatch(cmd, pass_a_groups, 1, 1);
     timer.mark_end(cmd, pass_a_query, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+    VkBufferMemoryBarrier readback{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    readback.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    readback.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    readback.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    readback.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    readback.buffer = pass_a_histogram;
+    readback.size = pass_a_histogram_bytes;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                         0, nullptr, 1, &readback, 0, nullptr);
   }
 
   void record_pass_c(VkCommandBuffer cmd, const HostBuffer& readback) {
@@ -1159,6 +1175,7 @@ struct VulkanFillApp::Impl {
     if (pass_a_set_layout) vkDestroyDescriptorSetLayout(device, pass_a_set_layout, nullptr);
     destroy_host_buffer(pass_a_frame, pass_a_frame_memory);
     destroy_host_buffer(pass_a_histogram, pass_a_histogram_memory);
+    pass_a_histogram_mapped = nullptr;
     pass_a_pipeline = VK_NULL_HANDLE;
     pass_a_pipeline_layout = VK_NULL_HANDLE;
     pass_a_pool = VK_NULL_HANDLE;
@@ -1184,6 +1201,8 @@ struct VulkanFillApp::Impl {
     frame.tile_nx = pass_grid.nx;
     frame.tile_ny = pass_grid.ny;
     frame.slot_count = pass_grid.histogram_slots;
+    pass_a_slots = frame.slot_count;
+    pass_a_walks = frame.walks_per_bucket;
 
     HostBuffer frame_buffer =
         create_host_buffer(sizeof(PassAFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -1197,6 +1216,7 @@ struct VulkanFillApp::Impl {
         create_host_buffer(pass_a_histogram_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     pass_a_histogram = histogram.buffer;
     pass_a_histogram_memory = histogram.memory;
+    pass_a_histogram_mapped = histogram.mapped;
     std::memset(histogram.mapped, 0, static_cast<std::size_t>(pass_a_histogram_bytes));
 
     const uint32_t walks = frame.slot_count * frame.walks_per_bucket;
@@ -1575,15 +1595,10 @@ struct VulkanFillApp::Impl {
     const bool record_a = pass_a_pending;
     const bool record_c = pass_c_pending;
     HostBuffer readback{};
-    if (record_c) {
-      const VkDeviceSize field_bytes =
-          static_cast<VkDeviceSize>(extent.width) * extent.height * sizeof(float) * 2;
-      readback = create_host_buffer(field_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    }
 
-    // One queue submit, then the present. Pass A and Pass C stay in their own
-    // command buffers so their timestamps are not mixed into the Pass D draw.
-    // RenderDoc's first presented frame still contains all three.
+    // Pass A is its own submit so the CPU can solve (I − Q) u = b and copy
+    // the interface values before Pass C is recorded. Pass C and Pass D share
+    // the present submit. RenderDoc's first presented frame still contains all three.
     VkCommandBuffer startup[2] = {};
     uint32_t startup_count = 0;
     auto release_startup = [&]() {
@@ -1624,8 +1639,28 @@ struct VulkanFillApp::Impl {
         throw std::runtime_error("Pass A end failed");
       }
       startup[startup_count++] = extra;
+
+      VkSubmitInfo submit_a{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      submit_a.commandBufferCount = 1;
+      submit_a.pCommandBuffers = &extra;
+      const auto submitted_a = std::chrono::steady_clock::now();
+      if (vkQueueSubmit(queue, 1, &submit_a, in_flight[fi]) != VK_SUCCESS) {
+        release_startup();
+        throw std::runtime_error("Pass A submit failed");
+      }
+      if (vkWaitForFences(device, 1, &in_flight[fi], VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+        release_startup();
+        throw std::runtime_error("Pass A fence wait failed");
+      }
+      timer.report("pass-a", pass_a_query, submitted_a);
+      release_startup();
+      upload_solved_interface();
+      vkResetFences(device, 1, &in_flight[fi]);
     }
     if (record_c) {
+      const VkDeviceSize field_bytes =
+          static_cast<VkDeviceSize>(extent.width) * extent.height * sizeof(float) * 2;
+      readback = create_host_buffer(field_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
       VkCommandBuffer extra = begin_startup();
       record_pass_c(extra, readback);
       if (vkEndCommandBuffer(extra) != VK_SUCCESS) {
@@ -1693,7 +1728,7 @@ struct VulkanFillApp::Impl {
     ordered[ordered_count++] = cmd;
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    if (record_a || record_c) wait_stage |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    if (record_c) wait_stage |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.waitSemaphoreCount = 1;
     submit.pWaitSemaphores = &image_available[fi];
@@ -1715,10 +1750,9 @@ struct VulkanFillApp::Impl {
     }
     release_startup();
     if (record_a && record_c && !reported_startup) {
-      std::cout << "RenderDoc: capture the first presented frame (Pass A, Pass C, and Pass D "
-                   "are in that submit)\n";
+      std::cout << "RenderDoc: capture the first presented frame (Pass A, then Pass C and "
+                   "Pass D)\n";
     }
-    if (record_a) timer.report("pass-a", pass_a_query, submitted);
     if (record_c) {
       timer.report("pass-c", pass_c_query, submitted);
       note_pass_c_field(readback);

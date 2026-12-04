@@ -12,7 +12,7 @@ int main(int argc, char** argv) {
       hwods::run_pass_a_demo();
       return 0;
     }
-    std::cout << "Window: Pass B stub, one Pass C, then Pass D phase each frame.\n";
+    std::cout << "Window: Pass A, Pass B, one Pass C, then Pass D phase each frame.\n";
     hwods::VulkanFillApp app;
     app.run();
   } catch (const std::exception& ex) {

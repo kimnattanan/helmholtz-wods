@@ -118,10 +118,10 @@ Milliseconds (write the measured values; leave blank until the run):
 
 | Pass | How                        | ms     |
 | ---- | -------------------------- | ------ |
-| A    | timestamp, else fence      | 0.434  |
-| B    | fence around the CPU solve |        |
-| C    | timestamp, else fence      | 37.578 |
-| D    | timestamp, else fence      | 0.125  |
+| A    | timestamp, else fence      | 0.435  |
+| B    | fence around the CPU solve | 0.007  |
+| C    | timestamp, else fence      | 39.517 |
+| D    | timestamp, else fence      | 0.144  |
 
 RenderDoc capture file: none. RenderDoc has no macOS build and cannot capture MoltenVK, so this M5 run has no .rdc. The times above are the GPU timestamps from that same first frame.
 
