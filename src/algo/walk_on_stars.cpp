@@ -72,13 +72,6 @@ WalkResult walk_until_boundary(const SceneSdf& scene, std::array<float, 2> p,
       result.terminated_on = hit;
       break;
     }
-    if (hit == BoundaryKind::ZeroNeumann) {
-      continue;
-    }
-    if (scene.tank_wall_distance(p) <= cfg.eps) {
-      result.terminated_on = BoundaryKind::Dirichlet;
-      break;
-    }
   }
 
   result.endpoint = p;

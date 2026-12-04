@@ -1,15 +1,18 @@
 #include "hwods/gpu/vulkan_pass_a.hpp"
 #include "hwods/algo/sdf.hpp"
+#include "hwods/algo/tiles.hpp"
 #include "hwods/gpu/submit_timer.hpp"
 
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -17,7 +20,7 @@
 namespace hwods {
 namespace {
 
-// std140 Frame. Offsets match pass_a.comp SPIR-V (tank_size 0, k 8, … node_count 28).
+// std140 Frame. First 32 bytes match the week-2 prefix (node_count at 28).
 struct GpuFrame {
   float tank_size[2];
   float k;
@@ -26,6 +29,22 @@ struct GpuFrame {
   uint32_t walks_per_bucket;
   uint32_t seed;
   uint32_t node_count;
+  float radius_cap;
+  uint32_t tile_nx;
+  uint32_t tile_ny;
+  uint32_t slot_count;
+};
+
+// std430 CoEdge. Array stride 48. kind: 0 vertical, 1 horizontal.
+struct GpuCoEdge {
+  float a[2];
+  float b[2];
+  float tile_min[2];
+  float tile_max[2];
+  uint32_t slot;
+  uint32_t kind;
+  uint32_t source_tile;
+  uint32_t pad;
 };
 
 // std430 SdfNode. Array stride 48; mat3x2 is column-major with stride 8.
@@ -38,11 +57,17 @@ struct GpuSdfNode {
   uint32_t pad;
 };
 
-static_assert(sizeof(GpuFrame) == 32, "Frame uniform must be 32 bytes");
+static_assert(sizeof(GpuFrame) == 48, "Frame uniform must be 48 bytes");
 static_assert(offsetof(GpuFrame, k) == 8, "Frame.k offset");
 static_assert(offsetof(GpuFrame, eps) == 12, "Frame.eps offset");
 static_assert(offsetof(GpuFrame, max_steps) == 16, "Frame.max_steps offset");
 static_assert(offsetof(GpuFrame, node_count) == 28, "Frame.node_count offset");
+static_assert(offsetof(GpuFrame, radius_cap) == 32, "Frame.radius_cap offset");
+static_assert(offsetof(GpuFrame, tile_nx) == 36, "Frame.tile_nx offset");
+static_assert(offsetof(GpuFrame, slot_count) == 44, "Frame.slot_count offset");
+static_assert(sizeof(GpuCoEdge) == 48, "CoEdge SSBO stride must be 48");
+static_assert(offsetof(GpuCoEdge, tile_min) == 16, "CoEdge.tile_min offset");
+static_assert(offsetof(GpuCoEdge, slot) == 32, "CoEdge.slot offset");
 static_assert(sizeof(GpuSdfNode) == 48, "SdfNode SSBO stride must be 48");
 static_assert(offsetof(GpuSdfNode, half_extents) == 8, "SdfNode.half_extents offset");
 static_assert(offsetof(GpuSdfNode, transform) == 16, "SdfNode.transform offset");
@@ -92,6 +117,49 @@ GpuSdfNode pack_node(const SdfNode& node) {
   return gpu;
 }
 
+GpuCoEdge pack_coedge(const CoEdge& edge, const TileGrid& grid) {
+  const Tile& left = grid.tiles[edge.left_or_bottom.value];
+  const Tile& right = grid.tiles[edge.right_or_top.value];
+  const bool left_only = left.touches_obstacle && !right.touches_obstacle;
+  const bool right_only = right.touches_obstacle && !left.touches_obstacle;
+  const Tile& source = left_only ? left : (right_only ? right : left);
+
+  GpuCoEdge gpu{};
+  gpu.a[0] = edge.a[0];
+  gpu.a[1] = edge.a[1];
+  gpu.b[0] = edge.b[0];
+  gpu.b[1] = edge.b[1];
+  gpu.tile_min[0] = source.min[0];
+  gpu.tile_min[1] = source.min[1];
+  gpu.tile_max[0] = source.max[0];
+  gpu.tile_max[1] = source.max[1];
+  gpu.slot = edge.histogram_slot.value_or(0);
+  gpu.kind = edge.kind == CoEdgeKind::InteriorHorizontal ? 1u : 0u;
+  gpu.source_tile = source.id.value;
+  gpu.pad = 0;
+  return gpu;
+}
+
+std::vector<GpuCoEdge> pack_slotted_coedges(const TileGrid& grid) {
+  const uint32_t slots = grid.histogram_slots;
+  std::vector<GpuCoEdge> packed(std::max(slots, 1u));
+  for (auto& rec : packed) rec.slot = 0xFFFFFFFFu;
+  if (slots == 0) return packed;
+
+  for (const CoEdge& edge : grid.co_edges) {
+    if (!edge.histogram_slot) continue;
+    const uint32_t slot = *edge.histogram_slot;
+    if (slot >= slots) throw std::runtime_error("co-edge slot is outside the histogram");
+    packed[slot] = pack_coedge(edge, grid);
+  }
+  for (uint32_t slot = 0; slot < slots; ++slot) {
+    if (packed[slot].slot != slot) {
+      throw std::runtime_error("slotted co-edges are not packed in histogram_slot order");
+    }
+  }
+  return packed;
+}
+
 }  // namespace
 
 struct VulkanPassA::Impl {
@@ -122,7 +190,8 @@ struct VulkanPassA::Impl {
   Buffer frame_buffer;
   Buffer node_buffer;
   Buffer histogram_buffer;
-
+  Buffer slot_buffer;
+  
   Impl() {
     create_instance();
     pick_device();
@@ -137,6 +206,7 @@ struct VulkanPassA::Impl {
     destroy_buffer(frame_buffer);
     destroy_buffer(node_buffer);
     destroy_buffer(histogram_buffer);
+    destroy_buffer(slot_buffer);
     if (device) {
       timer.destroy();
       if (fence) vkDestroyFence(device, fence, nullptr);
@@ -235,7 +305,7 @@ struct VulkanPassA::Impl {
   }
 
   void create_pipeline() {
-    VkDescriptorSetLayoutBinding bindings[3]{};
+    VkDescriptorSetLayoutBinding bindings[4]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -248,10 +318,14 @@ struct VulkanPassA::Impl {
     bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[2].descriptorCount = 1;
     bindings[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    bindings[3].binding = 3;
+    bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[3].descriptorCount = 1;
+    bindings[3].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
     VkDescriptorSetLayoutCreateInfo layout_info{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout_info.bindingCount = 3;
+    layout_info.bindingCount = 4;
     layout_info.pBindings = bindings;
     vk_check(vkCreateDescriptorSetLayout(device, &layout_info, nullptr, &set_layout),
              "descriptor set layout failed");
@@ -279,7 +353,7 @@ struct VulkanPassA::Impl {
 
     VkDescriptorPoolSize pool_sizes[2] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3},
     };
     VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool_info.maxSets = 1;
@@ -348,8 +422,9 @@ struct VulkanPassA::Impl {
     VkDescriptorBufferInfo frame_info{frame_buffer.buffer, 0, sizeof(GpuFrame)};
     VkDescriptorBufferInfo node_info{node_buffer.buffer, 0, node_buffer.size};
     VkDescriptorBufferInfo hist_info{histogram_buffer.buffer, 0, histogram_buffer.size};
+    VkDescriptorBufferInfo slot_info{slot_buffer.buffer, 0, slot_buffer.size};
 
-    VkWriteDescriptorSet writes[3]{};
+    VkWriteDescriptorSet writes[4]{};
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = descriptor_set;
     writes[0].dstBinding = 0;
@@ -368,18 +443,31 @@ struct VulkanPassA::Impl {
     writes[2].descriptorCount = 1;
     writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[2].pBufferInfo = &hist_info;
-    vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet = descriptor_set;
+    writes[3].dstBinding = 3;
+    writes[3].descriptorCount = 1;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[3].pBufferInfo = &slot_info;
+    vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
   }
 
   std::vector<PassABin> dispatch(const PassAParams& params, const std::vector<SdfNode>& nodes,
-                                 uint32_t histogram_bins) {
+                                 const TileGrid& grid, uint32_t histogram_bins) {
     if (histogram_bins == 0) throw std::runtime_error("Pass A histogram needs at least one bin");
+    if (params.slot_count != grid.histogram_slots) {
+      throw std::runtime_error("Pass A slot_count does not match the tile grid");
+    }
+    if (params.tile_nx != grid.nx || params.tile_ny != grid.ny) {
+      throw std::runtime_error("Pass A tile counts do not match the tile grid");
+    }
 
     vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
 
     destroy_buffer(frame_buffer);
     destroy_buffer(node_buffer);
     destroy_buffer(histogram_buffer);
+    destroy_buffer(slot_buffer);
 
     frame_buffer = create_buffer(sizeof(GpuFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     const VkDeviceSize node_bytes =
@@ -387,6 +475,9 @@ struct VulkanPassA::Impl {
     node_buffer = create_buffer(node_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     histogram_buffer =
         create_buffer(sizeof(PassABin) * histogram_bins, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    const std::vector<GpuCoEdge> coedges = pack_slotted_coedges(grid);
+    slot_buffer = create_buffer(sizeof(GpuCoEdge) * coedges.size(),
+                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 
     GpuFrame frame{};
     frame.tank_size[0] = params.tank_size[0];
@@ -397,12 +488,17 @@ struct VulkanPassA::Impl {
     frame.walks_per_bucket = params.walks_per_bucket;
     frame.seed = params.seed;
     frame.node_count = static_cast<uint32_t>(nodes.size());
+    frame.radius_cap = params.radius_cap;
+    frame.tile_nx = params.tile_nx;
+    frame.tile_ny = params.tile_ny;
+    frame.slot_count = params.slot_count;
     std::memcpy(frame_buffer.mapped, &frame, sizeof(frame));
 
     std::vector<GpuSdfNode> packed(std::max<std::size_t>(nodes.size(), 1));
     for (std::size_t i = 0; i < nodes.size(); ++i) packed[i] = pack_node(nodes[i]);
     std::memcpy(node_buffer.mapped, packed.data(), sizeof(GpuSdfNode) * packed.size());
     std::memset(histogram_buffer.mapped, 0, static_cast<std::size_t>(histogram_buffer.size));
+    std::memcpy(slot_buffer.mapped, coedges.data(), sizeof(GpuCoEdge) * coedges.size());
 
     update_descriptors();
 
@@ -411,8 +507,8 @@ struct VulkanPassA::Impl {
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vk_check(vkBeginCommandBuffer(command_buffer, &begin), "begin command buffer failed");
 
-    VkBufferMemoryBarrier upload[3]{};
-    for (int i = 0; i < 3; ++i) {
+    VkBufferMemoryBarrier upload[4]{};
+    for (int i = 0; i < 4; ++i) {
       upload[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
       upload[i].srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
       upload[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -426,14 +522,17 @@ struct VulkanPassA::Impl {
     upload[2].buffer = histogram_buffer.buffer;
     upload[2].size = histogram_buffer.size;
     upload[2].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    upload[3].buffer = slot_buffer.buffer;
+    upload[3].size = slot_buffer.size;
     vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_HOST_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 3, upload, 0,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 4, upload, 0,
                          nullptr);
 
     vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout, 0, 1,
                             &descriptor_set, 0, nullptr);
-    const uint32_t groups = (histogram_bins + kLocalSizeX - 1) / kLocalSizeX;
+    const uint32_t walk_count = params.slot_count * params.walks_per_bucket;
+    const uint32_t groups = (walk_count + kLocalSizeX - 1) / kLocalSizeX;
     timer.mark_begin(command_buffer, 0);
     vkCmdDispatch(command_buffer, groups, 1, 1);
     timer.mark_end(command_buffer, 0);
@@ -470,8 +569,8 @@ VulkanPassA::~VulkanPassA() = default;
 
 std::vector<PassABin> VulkanPassA::dispatch(const PassAParams& params,
                                             const std::vector<SdfNode>& nodes,
-                                            uint32_t histogram_bins) {
-  return impl_->dispatch(params, nodes, histogram_bins);
+                                            const TileGrid& grid, uint32_t histogram_bins) {
+  return impl_->dispatch(params, nodes, grid, histogram_bins);
 }
 
 std::vector<SdfNode> demo_pass_a_nodes() {
@@ -493,17 +592,42 @@ std::vector<SdfNode> demo_pass_a_nodes() {
 PassABin run_pass_a_demo() {
   PassAParams params;
   params.tank_size = {1.f, 1.f};
-  params.k = 0.f;
-  params.eps = 1e-3f;
-  params.max_steps = 32;
+  params.k = 2.f;
+  params.eps = 1e-4f;
+  params.max_steps = 64;
   params.walks_per_bucket = 64;
   params.seed = 1;
+  params.radius_cap = 0.15f;
+  params.tile_nx = 4;
+  params.tile_ny = 4;
 
-  SceneSdf scene = make_example_scene(params.tank_size[0], params.tank_size[1]);
+  SceneSdf scene = make_circle_box_scene(params.tank_size[0], params.tank_size[1]);
+  const TileGrid grid = TileGrid::build(
+      params.tank_size, params.tile_nx, params.tile_ny,
+      [&scene](std::array<float, 2> min, std::array<float, 2> max) {
+        const std::array<std::array<float, 2>, 5> samples{{
+            min,
+            {max[0], min[1]},
+            {min[0], max[1]},
+            max,
+            {0.5f * (min[0] + max[0]), 0.5f * (min[1] + max[1])},
+        }};
+        for (const auto& p : samples) {
+          if (scene.obstacle_distance(p) <= 0.f) return true;
+        }
+        return false;
+      });
+  params.slot_count = grid.histogram_slots;
+  if (params.slot_count == 0) {
+    throw std::runtime_error("circle+box scene produced no slotted co-edges");
+  }
+  const uint32_t histogram_bins = params.slot_count * (params.slot_count + 1u);
+  std::cout << "Pass A slots = " << params.slot_count << " bins = " << histogram_bins << "\n";
 
   VulkanPassA pass;
-  const std::vector<PassABin> bins = pass.dispatch(params, scene.obstacles, 1);
-  if (bins.size() != 1) throw std::runtime_error("Pass A returned no histogram bin");
+  const std::vector<PassABin> bins =
+      pass.dispatch(params, scene.obstacles, grid, histogram_bins);
+  if (bins.empty()) throw std::runtime_error("Pass A returned no histogram bin");
 
   const std::array<float, 2> center{params.tank_size[0] * 0.5f, params.tank_size[1] * 0.5f};
   const float expected_distance = scene.domain_distance(center);

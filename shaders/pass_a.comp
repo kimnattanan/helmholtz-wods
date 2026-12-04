@@ -2,16 +2,22 @@
 //! Pass A stub: Walk on Stars on obstacle-touching co-edges, weight 1/J0(kr).
 //! Week 3 fills histogram SSBO. Binding layout matches proposal §5.
 
+#define PI 3.14159265359
+
 layout(local_size_x = 64) in;
 
 layout(std140, binding = 0) uniform Frame {
-    vec2 tank_size;
-    float k;
-    float eps;
-    uint max_steps;
-    uint walks_per_bucket;
-    uint seed;
-    uint node_count;
+    vec2 tank_size; // 0
+    float k;        // 8
+    float eps;      // 12
+    uint max_steps; // 16
+    uint walks_per_bucket; // 20
+    uint seed;      // 24
+    uint node_count; // 28
+    float radius_cap; // 32
+    uint tile_nx;   // 36
+    uint tile_ny;   // 40
+    uint slot_count; // 44
 } frame;
 
 struct SdfNode {
@@ -28,9 +34,45 @@ layout(std430, binding = 1) readonly buffer SdfNodes {
 };
 
 layout(std430, binding = 2) buffer Histogram {
-    vec2 weights[]; // complex accumulators per exit bin
+    ivec2 bins[]; // (real, imag) scaled by 1e6
 };
 
+// One record per slotted co-edge, in histogram_slot order.
+struct CoEdge {
+    vec2 a;
+    vec2 b;
+    vec2 tile_min;
+    vec2 tile_max;
+    uint slot;
+    uint kind; // 0: vertical, 1: horizontal
+    uint source_tile;
+    uint _pad;
+};
+
+layout(std430, binding = 3) readonly buffer CoEdges {
+    CoEdge co_edges[];
+};
+
+const int kNoHit = -1;        // doesn't hit
+const int kDirichlet = 0;     // tank wall
+const int kZeroNeumann = 1;   // obstacle
+
+uint seed;
+CoEdge co_edge; // current co-edge
+
+// the current co-edge to the source tile
+// 0: left/bottom, 1: right/top
+uint start_edge;
+
+// drop the step radius cap on the start edge
+// while drop_start_edge is true, the direction is sampled within the 180-degree range pointing away from the start edge
+bool drop_start_edge;
+
+
+float unit_random() {
+    seed = seed * 1664525u + 1013904223u;
+    return float(seed >> 8u) / float(1u << 24u);
+}
 
 vec2 world_to_local(vec2 p, mat3x2 transform) {
     const vec2 t = transform[2];
@@ -88,18 +130,184 @@ float tank_wall_distance(vec2 p) {
     );
 }
 
+float source_tile_distance(vec2 p) {
+    if (drop_start_edge) {
+        return co_edge.kind == 0u ?
+            min(
+                (start_edge == 1u ? p.x - co_edge.tile_min.x : co_edge.tile_max.x - p.x),
+                min(p.y - co_edge.tile_min.y, co_edge.tile_max.y - p.y)
+            ) :
+            min(
+                min(p.x - co_edge.tile_min.x, co_edge.tile_max.x - p.x),
+                (start_edge == 1u ? p.y - co_edge.tile_min.y : co_edge.tile_max.y - p.y)
+            );
+    }
+    return min(
+        min(p.x - co_edge.tile_min.x, co_edge.tile_max.x - p.x),
+        min(p.y - co_edge.tile_min.y, co_edge.tile_max.y - p.y)
+    );
+}
+
 float domain_distance(vec2 p) {
     return min(tank_wall_distance(p), obstacle_distance(p));
 }
 
+void query(vec2 p, out float distance, out vec2 gradient, out int boundary) {
+    const float d_wall = tank_wall_distance(p);
+    const float d_obs =
+        frame.node_count == 0u ? uintBitsToFloat(0x7F800000u) : obstacle_distance(p);
+
+    if (d_obs < d_wall) {
+        distance = d_obs;
+        boundary = kZeroNeumann;
+    } else {
+        distance = d_wall;
+        boundary = kDirichlet;
+    }
+
+    const float gx =
+        domain_distance(vec2(p[0] + frame.eps, p[1])) - domain_distance(vec2(p[0] - frame.eps, p[1]));
+    const float gy =
+        domain_distance(vec2(p[0], p[1] + frame.eps)) - domain_distance(vec2(p[0], p[1] - frame.eps));
+    const float len = max(length(vec2(gx, gy)), 1e-12);
+    gradient = vec2(gx / len, gy / len);
+}
+
+float bessel_j0(float x) {
+  const float y2 = (x * 0.5) * (x * 0.5);
+  float term = 1;
+  float sum = 1;
+  for (int m = 1; m <= 6; ++m) {
+    term *= -y2 / float(m * m);
+    sum += term;
+  }
+  return sum;
+}
+
+bool step_weight(float radius, out float weight) {
+    const float j = bessel_j0(frame.k * radius);
+    if (abs(j) < 1e-6) return false;
+    weight = 1.0 / j;
+    return true;
+}
+
+vec2 sample_direction() {
+    float u = unit_random();
+    if (drop_start_edge) {
+        u = u * 0.5 + float[4](-0.25, 0.25, 0, 0.5)[co_edge.kind<<1|start_edge];
+    }
+    float theta = PI * 2.0 * u;
+    return vec2(cos(theta), sin(theta));
+}
+
+bool walk_step(vec2 p, out vec2 to, out float radius, out float weight, out int boundary) {
+    float dist_p;
+    vec2 grad_p;
+    int boundary_p;
+    query(p, dist_p, grad_p, boundary_p);
+    if (dist_p <= frame.eps) {
+        to = p;
+        radius = 0.0;
+        weight = 1.0;
+        boundary = boundary_p;
+        return true;
+    }
+
+    radius = min(dist_p, frame.radius_cap);
+    radius = min(radius, source_tile_distance(p));
+    if (!step_weight(radius, weight)) return false;
+    
+    const vec2 dir = sample_direction();
+    to = p + dir * radius;
+
+    float dist_to;
+    vec2 grad_to;
+    int boundary_to;
+    query(to, dist_to, grad_to, boundary_to);
+    boundary = kNoHit;
+    if (dist_to <= frame.eps) {
+        to = to - grad_to * dist_to;
+        boundary = boundary_to;
+        if (boundary == kZeroNeumann) {
+            to = to + grad_to * frame.eps * 2.0;
+        }
+    }
+    return true;
+}
+
+void update_histogram(uint s, uint t, vec2 w) {
+    uint bin = s * (frame.slot_count + 1u) + t;
+    atomicAdd(bins[bin].x, int(round(w.x * 1e6)));
+    atomicAdd(bins[bin].y, int(round(w.y * 1e6)));
+}
 
 void main() {
     // TODO(W3): WoS × 1/J0 into Histogram for this co-edge bucket.
     uint id = gl_GlobalInvocationID.x;
-    if (id == 0u) {
-        weights[0] = vec2(
-            domain_distance(frame.tank_size * vec2(0.5, 0.5)),
-            float(frame.node_count)
-        );
+    uint slot = id / frame.walks_per_bucket;
+    uint walk_id = id % frame.walks_per_bucket;
+    if (slot >= frame.slot_count) return;
+    
+    seed = frame.seed + slot + walk_id;
+
+    co_edge = co_edges[slot];
+
+    vec2 p = mix(co_edge.a, co_edge.b, unit_random());
+    if (co_edge.kind == 0u) {
+        start_edge = int(co_edge.tile_max.x <= co_edge.a.x + frame.eps);
+        p.x += frame.eps * (start_edge == 0u ? 2.0 : -2.0);
+    }
+    else {
+        start_edge = int(co_edge.tile_max.y <= co_edge.a.y + frame.eps);
+        p.y += frame.eps * (start_edge == 0u ? 2.0 : -2.0);
+    }
+    drop_start_edge = true;
+
+    float total_weight = 1.0;
+
+    for (uint i = 0; i < frame.max_steps; ++i) {
+        if (drop_start_edge) {
+            float start_edge_distance = float[4](
+                p.x - co_edge.tile_min.x, // left
+                co_edge.tile_max.x - p.x, // right
+                p.y - co_edge.tile_min.y, // bottom
+                co_edge.tile_max.y - p.y  // top
+            )[co_edge.kind<<1|start_edge];
+            if (start_edge_distance > 2.0 * frame.eps) {
+                drop_start_edge = false;
+            }
+        }
+        vec2 to;
+        float radius;
+        float weight;
+        int boundary;
+        if (!walk_step(p, to, radius, weight, boundary)) break;
+        total_weight *= weight;
+        p = to;
+        if (boundary == kZeroNeumann) continue;
+        if (boundary == kDirichlet) {
+            update_histogram(slot, frame.slot_count, vec2(total_weight * (1.0 - p.x / frame.tank_size.x), 0.0));
+            break;
+        };
+
+        // check if hit another co-edge
+        uint other = 0u;
+        bool hit = false;
+        for (uint t = 0u; t < frame.slot_count; ++t) if (t != slot) {
+            CoEdge e = co_edges[t];
+            vec2 ab = e.b - e.a;
+            float len2 = dot(ab, ab);
+            float u = clamp(dot(p - e.a, ab) / len2, 0.0, 1.0);
+            vec2 closest = e.a + ab * u;
+            if (distance(p, closest) <= frame.eps) {
+                other = t;
+                hit = true;
+                break;
+            }
+        }
+        if (hit) {
+            update_histogram(slot, other, vec2(total_weight, 0.0));
+            break;
+        }
     }
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hwods/algo/sdf.hpp"
+#include "hwods/algo/tiles.hpp"
 
 #include <array>
 #include <cstdint>
@@ -17,13 +18,15 @@ struct PassAParams {
   uint32_t max_steps = 64;
   uint32_t walks_per_bucket = 64;
   uint32_t seed = 1;
+  float radius_cap = 0.15f;
+  uint32_t tile_nx = 4;
+  uint32_t tile_ny = 4;
+  uint32_t slot_count = 0;
 };
 
-/// One `vec2` histogram bin. The Pass A stub writes
-/// (domain distance at the tank center, node count) into bin 0.
 struct PassABin {
-  float re = 0.f;
-  float im = 0.f;
+  int32_t re = 0.f;
+  int32_t im = 0.f;
 };
 
 /// Headless Pass A: uniform Frame + SDF SSBO + histogram SSBO.
@@ -36,9 +39,10 @@ class VulkanPassA {
   VulkanPassA(const VulkanPassA&) = delete;
   VulkanPassA& operator=(const VulkanPassA&) = delete;
 
-  /// Upload `params` and `nodes`, dispatch pass_a.comp, read `histogram_bins` back.
+  /// Upload `params`, SDF nodes, and slotted co-edges from `grid`. Dispatch one thread
+  /// per walk (`slot_count * walks_per_bucket`). Read `histogram_bins` back.
   std::vector<PassABin> dispatch(const PassAParams& params, const std::vector<SdfNode>& nodes,
-                                 uint32_t histogram_bins);
+                                 const TileGrid& grid, uint32_t histogram_bins);
 
  private:
   struct Impl;
