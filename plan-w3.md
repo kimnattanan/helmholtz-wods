@@ -62,7 +62,7 @@ Dirichlet is real this week, so imaginary parts stay at 0. Still store `vec2`. I
 
 ## CPU core
 
-1. **Shared `J₀`.** Put the series in `weight.cpp` and a comment block the shader copies. Unit-test it against `::j0` on `[0, 2.4]`. Keep `::j0` only as that oracle.
+1. **Shared** `J₀`**.** Put the series in `weight.cpp` and a comment block the shader copies. Unit-test it against `::j0` on `[0, 2.4]`. Keep `::j0` only as that oracle.
 2. **Co-edge walker.** New function next to `walk_until_boundary`: start at uniform samples on co-edge `[a, b]`, radius capped by the source tile, exit on another slotted co-edge or on Dirichlet. Reuse `walk_step` semantics (reflect, weight, failed `J₀`).
 3. **Histogram fill.** CPU Pass A: for every slotted co-edge, accumulate `Q` and `b` with `walks_per_bucket` walks. This is the reference the GPU readback must match.
 4. **Pass B.** Assemble dense `I − Q` (slot count is small at `4×4`) and solve the complex system. Add a tiny test: empty-tank, `k = 0`, weight `1`, solution consistent with `u = 1 − x` on a single interior sample. If the system is singular, shrink `k` or the tile size before touching the solver.
@@ -79,10 +79,10 @@ Exit: `ctest` still passes, and the script runs headless against `VulkanPassA` o
 ## GPU core
 
 1. **Co-edge SSBO.** Upload `TileGrid` co-edges the walker needs: segment `a,b`, source tile id, `histogram_slot`, kind. Frame UBO gains `k`, `eps`, `max_steps`, `walks_per_bucket`, `seed`, tile counts. SDF node packing in `pass_a.comp` already matches the host; keep it.
-2. **`pass_a.comp` walker.** Replace the bin-0 stub. One workgroup item = one walk of one bucket. SDF, LCG, reflect, and `1/J₀` match the CPU function names’ behavior. Atomic-add the complex weight into `Q` or `b`. Dispatch only slotted co-edges.
+2. `pass_a.comp` **walker.** Replace the bin-0 stub. One workgroup item = one walk of one bucket. SDF, LCG, reflect, and `1/J₀` match the CPU function names’ behavior. Atomic-add the complex weight into `Q` or `b`. Dispatch only slotted co-edges.
 3. **Readback check.** Extend `VulkanPassA::dispatch` (or a sibling) to run the circle+box scene and compare bins to the CPU histogram. Fail the process if relative RMSE is above the gate in the next section.
 4. **Pass B glue.** After readback, call the CPU solver, upload `InterfaceValues`. Time this stretch with the existing fence helper and print `pass-b` milliseconds. No GPU linear solver.
-5. **`pass_c.comp`.** Short walks, write `RG32F`. Empty-tile fallback as frozen above. Bind the interface SSBO that is already declared.
+5. `pass_c.comp`**.** Short walks, write `RG32F`. Empty-tile fallback as frozen above. Bind the interface SSBO that is already declared.
 6. **Present Pass D.** Swap the window path off `fill.comp` onto Pass C’s image + `pass_d.frag`. Vsync off. Phase uniform updates every frame; Pass A and Pass B stay idle while the height oscillates. Real Dirichlet ⇒ standing wave (imaginary channel ≈ 0). That is the expected picture.
 7. **Timestamps.** `GpuSubmitTimer` already covers fill and Pass A. Add Pass C and Pass D. If MoltenVK rejects timestamp queries, keep the fence fallback and label the log `cpu-queue` so the report does not call it a GPU timestamp.
 8. **RenderDoc.** One capture that contains the Pass A dispatch, the Pass C dispatch, and the Pass D draw. Save the capture path in the ms note below. Do not invent the numbers.
@@ -116,14 +116,14 @@ VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json ./build/helmho
 
 Milliseconds (write the measured values; leave blank until the run):
 
-| Pass | How | ms |
-|---|---|---|
-| A | timestamp, else fence | |
-| B | fence around the CPU solve | |
-| C | timestamp, else fence | |
-| D | timestamp, else fence | |
+| Pass | How                        | ms     |
+| ---- | -------------------------- | ------ |
+| A    | timestamp, else fence      | 0.434  |
+| B    | fence around the CPU solve |        |
+| C    | timestamp, else fence      | 37.578 |
+| D    | timestamp, else fence      | 0.125  |
 
-RenderDoc capture file: ``
+RenderDoc capture file: none. RenderDoc has no macOS build and cannot capture MoltenVK, so this M5 run has no .rdc. The times above are the GPU timestamps from that same first frame.
 
 If the histogram gate fails, fix the walker (seed, radius cap, exit test, or `J₀`) before spending time on Pass D shading.
 
