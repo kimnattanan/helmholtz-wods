@@ -43,6 +43,7 @@ add_library(hwods_core
   src/algo/tiles.cpp
   src/algo/weight.cpp
   src/algo/walk_on_stars.cpp
+  src/algo/pass_b.cpp
   src/eval/laplace.cpp
   src/eval/fdm.cpp
   src/eval/rmse.cpp
@@ -79,9 +80,12 @@ target_link_libraries(helmholtz-check PRIVATE hwods_core)
 add_executable(pass-a-check scripts/pass_a_check.cpp)
 target_link_libraries(pass-a-check PRIVATE hwods_core)
 
+add_executable(pass-b-check scripts/pass_b_check.cpp)
+target_link_libraries(pass-b-check PRIVATE hwods_core)
+
 add_executable(hwods_tests tests/algo_tests.cpp)
 target_link_libraries(hwods_tests PRIVATE hwods_core)
 enable_testing()
 add_test(NAME algo_tests COMMAND hwods_tests)
 
-install(TARGETS helmholtz-wods laplace-check helmholtz-check pass-a-check RUNTIME DESTINATION bin)
+install(TARGETS helmholtz-wods laplace-check helmholtz-check pass-a-check pass-b-check RUNTIME DESTINATION bin)

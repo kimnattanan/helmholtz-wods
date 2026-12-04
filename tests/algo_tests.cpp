@@ -1,3 +1,4 @@
+#include "hwods/algo/pass_b.hpp"
 #include "hwods/algo/sdf.hpp"
 #include "hwods/algo/tiles.hpp"
 #include "hwods/algo/walk_on_stars.hpp"
@@ -160,6 +161,11 @@ int main() {
     const float u_est = hist.b[0].re / (1.f - hist.q_at(0, 0).re);
     expect(std::fabs(u_est - 0.5f) < 0.05f, "2x1 Laplace co-edge identity ~0.5");
 
+    const auto pb_2x1 = hwods::solve_pass_b(hist);
+    expect(pb_2x1.ok && pb_2x1.interface_values.size() == 1, "2x1 Pass B ok");
+    expect(std::fabs(pb_2x1.interface_values[0].re - u_est) < 1e-5f,
+           "2x1 Pass B matches scalar b/(1-Q)");
+
     // Verify walking from both sides (start_edge=1 left tile, start_edge=0 right tile)
     hwods::WalkConfig side_cfg = cfg;
     side_cfg.radius_cap = 0.15f;
@@ -262,6 +268,178 @@ int main() {
     expect(deterministic, "circle+box Pass A histogram deterministic");
     expect(q_sum > 0.f, "circle+box Pass A Q has non-zero entries");
     expect(b_sum > 0.f, "circle+box Pass A b has non-zero entries");
+
+    // Pass B solve on week 3 circle+box scene (4x4, k=2, Helmholtz)
+    const auto pass_b = hwods::solve_pass_b(hist1);
+    expect(pass_b.ok, "circle+box Pass B solve succeeds");
+    expect(pass_b.interface_values.size() == grid.histogram_slots,
+           "circle+box Pass B output length matches slot count");
+    expect(pass_b.relative_residual < 1e-5f, "circle+box Pass B residual < 1e-5");
+    bool pb_finite = true;
+    bool pb_imag_zero = true;
+    for (const auto& u_s : pass_b.interface_values) {
+      if (!std::isfinite(u_s.re) || !std::isfinite(u_s.im)) pb_finite = false;
+      if (u_s.im != 0.f) pb_imag_zero = false;
+    }
+    expect(pb_finite, "circle+box Pass B interface values finite");
+    expect(pb_imag_zero, "circle+box Pass B real Dirichlet keeps imag == 0");
+  }
+  {
+    // Pass B complex linear solver: exact 3x3 complex (I - Q) u = b, singular guard, and bin unpack
+    hwods::PassAHistogram hist;
+    hist.slot_count = 3;
+    hist.q = {
+        {0.10f, 0.05f},  {0.25f, -0.10f}, {0.05f, 0.02f},
+        {0.20f, 0.08f},  {0.05f, -0.04f}, {0.30f, 0.12f},
+        {-0.05f, 0.06f}, {0.15f, -0.05f}, {0.10f, 0.03f},
+    };
+    const std::array<hwods::Complex32, 3> u_true{{
+        {0.80f, -0.30f},
+        {0.45f, 0.60f},
+        {-0.20f, 0.25f},
+    }};
+    hist.b.assign(3, hwods::Complex32::zero());
+    for (uint32_t s = 0; s < 3; ++s) {
+      float re = u_true[s].re;
+      float im = u_true[s].im;
+      for (uint32_t t = 0; t < 3; ++t) {
+        const auto q = hist.q_at(s, t);
+        const auto u = u_true[t];
+        re -= (q.re * u.re - q.im * u.im);
+        im -= (q.re * u.im + q.im * u.re);
+      }
+      hist.b[s] = {re, im};
+    }
+
+    const auto res = hwods::solve_pass_b(hist);
+    expect(res.ok, "Pass B exact 3x3 complex solve ok");
+    expect(res.relative_residual < 1e-5f, "Pass B exact 3x3 residual < 1e-5");
+    float max_err = 0.f;
+    for (uint32_t s = 0; s < 3; ++s) {
+      max_err = std::max(max_err, std::hypot(res.interface_values[s].re - u_true[s].re,
+                                             res.interface_values[s].im - u_true[s].im));
+    }
+    expect(max_err < 1e-5f, "Pass B exact 3x3 complex solution matches u_true");
+
+    // Singular system: Q = I => I - Q = 0
+    hwods::PassAHistogram singular;
+    singular.slot_count = 2;
+    singular.q = {{1.f, 0.f}, {0.f, 0.f}, {0.f, 0.f}, {1.f, 0.f}};
+    singular.b = {{1.f, 0.f}, {1.f, 0.f}};
+    const auto sing_res = hwods::solve_pass_b(singular);
+    expect(!sing_res.ok, "Pass B rejects singular I - Q");
+
+    // Fixed-point GPU bin unpack helper
+    struct FakeBin {
+      int32_t re;
+      int32_t im;
+    };
+    const uint32_t walks = 10;
+    const std::vector<FakeBin> raw{
+        {2000000, 0}, {1000000, -500000}, {5000000, 0},
+        {3000000, 500000}, {0, 0}, {4000000, 1000000},
+    };
+    const auto unpacked = hwods::unpack_pass_a_fixed_bins(raw, 2u, walks, 1e6f);
+    expect(unpacked.slot_count == 2u, "unpack slot_count");
+    expect(std::fabs(unpacked.q_at(0, 0).re - 0.2f) < 1e-6f, "unpack Q[0,0]");
+    expect(std::fabs(unpacked.q_at(0, 1).im + 0.05f) < 1e-6f, "unpack Q[0,1].im");
+    expect(std::fabs(unpacked.b[1].re - 0.4f) < 1e-6f &&
+               std::fabs(unpacked.b[1].im - 0.1f) < 1e-6f,
+           "unpack b[1]");
+  }
+  {
+    // Pass B empty-tank unit test (plan-w3): k = 0, weight = 1, consistent with u = 1 - x
+    // on co-edges and on a single interior sample.
+    const auto scene = hwods::SceneSdf::empty_tank(1.f, 1.f);
+    const auto grid =
+        hwods::TileGrid::build({1.f, 1.f}, 2, 2, [](auto, auto) { return true; });
+    expect(grid.histogram_slots == 4, "2x2 all-slotted grid has 4 interior co-edges");
+
+    hwods::WalkConfig cfg;
+    cfg.k = 0.f;
+    cfg.helmholtz = false;
+    cfg.eps = 1e-4f;
+    cfg.max_steps = 256;
+    cfg.radius_cap = 0.03f;
+
+    // Build symmetric (two-sided) Laplace transition histogram across both adjacent tiles
+    // of each interior co-edge so the harmonic mean-value identity holds on the interface.
+    hwods::PassAHistogram hist;
+    hist.slot_count = grid.histogram_slots;
+    hist.q.assign(static_cast<std::size_t>(hist.slot_count) * hist.slot_count,
+                  hwods::Complex32::zero());
+    hist.b.assign(hist.slot_count, hwods::Complex32::zero());
+    const uint32_t walks_per_side = 512;
+    const float inv_total = 1.f / static_cast<float>(2u * walks_per_side);
+    for (const auto& edge : grid.co_edges) {
+      const uint32_t s = *edge.histogram_slot;
+      const std::array<hwods::TileId, 2> sides{edge.left_or_bottom, edge.right_or_top};
+      for (uint32_t side_idx = 0; side_idx < 2u; ++side_idx) {
+        for (uint32_t w = 0; w < walks_per_side; ++w) {
+          uint32_t seed =
+              hwods::co_edge_walk_seed(19u + side_idx * 1000u, s, w);
+          const auto res =
+              hwods::walk_from_co_edge(scene, grid, edge, sides[side_idx], cfg, seed);
+          if (res.exit == hwods::CoEdgeExitKind::CoEdge && res.dest_slot.has_value()) {
+            hist.q_at(s, *res.dest_slot).re += res.total_weight * inv_total;
+          } else if (res.exit == hwods::CoEdgeExitKind::Dirichlet) {
+            const float u_b = hwods::dirichlet_on_boundary(
+                res.endpoint[0], res.endpoint[1], scene.tank_size[0]);
+            hist.b[s].re += res.total_weight * u_b * inv_total;
+          }
+        }
+      }
+    }
+
+    const auto pb = hwods::solve_pass_b(hist);
+    expect(pb.ok, "empty-tank 2x2 Pass B ok");
+    expect(pb.relative_residual < 1e-5f, "empty-tank 2x2 Pass B residual < 1e-5");
+
+    for (const auto& edge : grid.co_edges) {
+      const uint32_t s = *edge.histogram_slot;
+      const float x_mid = 0.5f * (edge.a[0] + edge.b[0]);
+      const float expected = hwods::analytical_laplace_empty_tank(x_mid, 0.5f, 1.f);
+      expect(std::fabs(pb.interface_values[s].re - expected) < 0.05f,
+             "empty-tank Pass B co-edge matches 1 - x");
+      expect(pb.interface_values[s].im == 0.f, "empty-tank Pass B imag == 0");
+    }
+
+    // Single interior sample p = (0.25, 0.25) inside tile (0, 0) = [0, 0.5] x [0, 0.5]:
+    // short inside-tile Laplace walk exits on tank wall (u = 1 - x) or co-edge (Pass B u[slot]).
+    const hwods::Tile& tile0 = grid.tiles[0];
+    const uint32_t right_slot = *grid.co_edges[0].histogram_slot;  // vertical x=0.5, y in [0, 0.5]
+    const uint32_t top_slot = *grid.co_edges[2].histogram_slot;    // horizontal y=0.5, x in [0, 0.5]
+    uint32_t sample_seed = 777u;
+    float sum = 0.f;
+    uint32_t valid = 0;
+    for (uint32_t w = 0; w < 512; ++w) {
+      std::array<float, 2> p{0.25f, 0.25f};
+      for (uint32_t step = 0; step < 256; ++step) {
+        const float d_left = p[0] - tile0.min[0];
+        const float d_right = tile0.max[0] - p[0];
+        const float d_bottom = p[1] - tile0.min[1];
+        const float d_top = tile0.max[1] - p[1];
+        const float r = std::min(std::min(d_left, d_right), std::min(d_bottom, d_top));
+        if (r <= cfg.eps) {
+          if (d_left <= cfg.eps || d_bottom <= cfg.eps) {
+            sum += hwods::dirichlet_on_boundary(std::clamp(p[0], 0.f, 1.f),
+                                                std::clamp(p[1], 0.f, 1.f), 1.f);
+          } else if (d_right <= cfg.eps) {
+            sum += pb.interface_values[right_slot].re;
+          } else {
+            sum += pb.interface_values[top_slot].re;
+          }
+          ++valid;
+          break;
+        }
+        const auto dir = hwods::sample_direction(sample_seed);
+        p = {p[0] + dir[0] * r, p[1] + dir[1] * r};
+      }
+    }
+    const float u_sample = valid > 0 ? sum / static_cast<float>(valid) : 0.f;
+    const float u_exact = hwods::analytical_laplace_empty_tank(0.25f, 0.25f, 1.f);
+    expect(valid == 512 && std::fabs(u_sample - u_exact) < 0.05f,
+           "empty-tank Pass B single interior sample matches u = 1 - x");
   }
 
   if (fails) {
