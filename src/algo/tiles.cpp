@@ -65,6 +65,7 @@ TileGrid TileGrid::build(std::array<float, 2> tank_size, uint32_t nx, uint32_t n
       } else {
         e.kind = CoEdgeKind::SharedEmpty;
       }
+      e.interface_slot = grid.interface_slots++;
       grid.co_edges.push_back(e);
     }
   }
@@ -88,6 +89,7 @@ TileGrid TileGrid::build(std::array<float, 2> tank_size, uint32_t nx, uint32_t n
       } else {
         e.kind = CoEdgeKind::SharedEmpty;
       }
+      e.interface_slot = grid.interface_slots++;
       grid.co_edges.push_back(e);
     }
   }

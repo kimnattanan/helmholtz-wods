@@ -8,20 +8,24 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, rg32f) uniform writeonly image2D field_image;
 
 layout(std140, binding = 1) uniform Frame {
-    vec2 tank_size;
-    vec2 resolution;
-    float k;
-    float eps;
-    uint max_steps;
-    float phase; // unused here; Pass D owns phase
-    uint walks_per_pixel;
-    uint seed;
-    uint node_count;
-    float radius_cap;
-    uint tile_nx;
-    uint tile_ny;
-    uint slot_count;
-    uint _pad;
+    vec2 tank_size;       // 0
+    vec2 resolution;      // 8
+    float k;              // 16
+    float eps;            // 20
+    uint max_steps;       // 24
+    float phase;          // 28 unused here; Pass D owns phase
+    uint walks_per_pixel; // 32
+    uint seed;            // 36
+    uint node_count;      // 40
+    float radius_cap;     // 44
+    uint tile_nx;         // 48
+    uint tile_ny;         // 52
+    uint slot_count;      // 56 packed unique co-edges
+    uint interface_count; // 60 N
+    float alpha;          // 64 Dirichlet scale
+    uint _pad0;           // 68
+    uint _pad1;           // 72
+    uint _pad2;           // 76
 } frame;
 
 layout(std430, binding = 2) readonly buffer InterfaceValues {
@@ -46,10 +50,10 @@ struct CoEdge {
     vec2 b;
     vec2 tile_min;
     vec2 tile_max;
-    uint slot;
-    uint kind; // 0: vertical, 1: horizontal
+    uint slot;            // histogram_slot (week-3 packed index)
+    uint kind;            // 0: vertical, 1: horizontal
     uint source_tile;
-    uint _pad;
+    uint interface_slot;  // option B u_interface index
 };
 
 layout(std430, binding = 4) readonly buffer CoEdges {
@@ -70,7 +74,8 @@ uint seed;
 vec2 tile_min;
 vec2 tile_max;
 
-int source_slots[4] = {-1, -1, -1, -1};// left, right, bottom, top; -1: empty edge
+// TileSide: 0 left, 1 right, 2 bottom, 3 top. -1: empty / outer wall.
+int source_slots[4] = {-1, -1, -1, -1};
 
 
 float unit_random() {
@@ -313,7 +318,7 @@ void main() {
             }
             if (boundary == kZeroNeumann) continue;
             if (boundary == kDirichlet) {
-                result = vec2(total_weight * (1.0 - p.x / frame.tank_size.x), 0.0);
+                result = vec2(total_weight * frame.alpha * (1.0 - p.x / frame.tank_size.x), 0.0);
                 break;
             };
         }

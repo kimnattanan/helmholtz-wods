@@ -2,8 +2,8 @@
 
 namespace hwods {
 
-float dirichlet_on_boundary(float x, float /*y*/, float tank_width) {
-  return 1.f - (x / tank_width);
+float dirichlet_on_boundary(float x, float /*y*/, float tank_width, float alpha) {
+  return alpha * (1.f - (x / tank_width));
 }
 
 float analytical_laplace_empty_tank(float x, float /*y*/, float tank_width) {

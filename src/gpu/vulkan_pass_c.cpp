@@ -30,7 +30,11 @@ struct GpuPassCFrame {
   uint32_t tile_nx;
   uint32_t tile_ny;
   uint32_t slot_count;
-  uint32_t pad;
+  uint32_t interface_count;
+  float alpha;
+  uint32_t pad0;
+  uint32_t pad1;
+  uint32_t pad2;
 };
 
 struct GpuPassCSdfNode {
@@ -50,10 +54,10 @@ struct GpuPassCCoEdge {
   uint32_t slot;
   uint32_t kind;
   uint32_t source_tile;
-  uint32_t pad;
+  uint32_t interface_slot;
 };
 
-static_assert(sizeof(GpuPassCFrame) == 64, "Pass C Frame uniform must be 64 bytes");
+static_assert(sizeof(GpuPassCFrame) == 80, "Pass C Frame uniform must be 80 bytes");
 static_assert(offsetof(GpuPassCFrame, resolution) == 8, "Pass C Frame.resolution");
 static_assert(offsetof(GpuPassCFrame, k) == 16, "Pass C Frame.k");
 static_assert(offsetof(GpuPassCFrame, eps) == 20, "Pass C Frame.eps");
@@ -66,8 +70,11 @@ static_assert(offsetof(GpuPassCFrame, radius_cap) == 44, "Pass C Frame.radius_ca
 static_assert(offsetof(GpuPassCFrame, tile_nx) == 48, "Pass C Frame.tile_nx");
 static_assert(offsetof(GpuPassCFrame, tile_ny) == 52, "Pass C Frame.tile_ny");
 static_assert(offsetof(GpuPassCFrame, slot_count) == 56, "Pass C Frame.slot_count");
+static_assert(offsetof(GpuPassCFrame, interface_count) == 60, "Pass C Frame.interface_count");
+static_assert(offsetof(GpuPassCFrame, alpha) == 64, "Pass C Frame.alpha");
 static_assert(sizeof(GpuPassCSdfNode) == 48, "Pass C SdfNode stride must be 48");
 static_assert(sizeof(GpuPassCCoEdge) == 48, "Pass C CoEdge stride must be 48");
+static_assert(offsetof(GpuPassCCoEdge, interface_slot) == 44, "Pass C CoEdge.interface_slot");
 static_assert(sizeof(Complex32) == 8, "Pass C Complex32 stride must be 8");
 
 constexpr uint32_t kLocalSizeXY = 8;
@@ -131,6 +138,7 @@ GpuPassCCoEdge pack_coedge(const CoEdge& edge, const TileGrid& grid) {
   gpu.slot = edge.histogram_slot.value_or(0);
   gpu.kind = edge.kind == CoEdgeKind::InteriorHorizontal ? 1u : 0u;
   gpu.source_tile = source.id.value;
+  gpu.interface_slot = edge.interface_slot;
   return gpu;
 }
 
@@ -499,6 +507,11 @@ struct VulkanPassC::Impl {
     if (params.slot_count != grid.histogram_slots) {
       throw std::runtime_error("Pass C slot_count does not match tile grid");
     }
+    const uint32_t interface_count =
+        params.interface_count == 0u ? grid.interface_slots : params.interface_count;
+    if (interface_count != grid.interface_slots) {
+      throw std::runtime_error("Pass C interface_count does not match tile grid");
+    }
     if (params.tile_nx != grid.nx || params.tile_ny != grid.ny) {
       throw std::runtime_error("Pass C tile counts do not match tile grid");
     }
@@ -559,6 +572,8 @@ struct VulkanPassC::Impl {
     frame.tile_nx = params.tile_nx;
     frame.tile_ny = params.tile_ny;
     frame.slot_count = params.slot_count;
+    frame.interface_count = interface_count;
+    frame.alpha = params.alpha;
     std::memcpy(frame_buffer.mapped, &frame, sizeof(frame));
 
     std::vector<Complex32> iface_pad(iface_count, Complex32::zero());

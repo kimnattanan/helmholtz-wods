@@ -27,7 +27,7 @@ std::array<float, 2> sample_full_direction(uint32_t& seed) {
   return {std::cos(theta), std::sin(theta)};
 }
 
-/// Find the 4 co-edge slots (left, right, bottom, top) surrounding tile `(ti, tj)`.
+/// Find the 4 co-edge slots (TileSide: left, right, bottom, top) surrounding tile `(ti, tj)`.
 /// Matches pass_c.comp's `source_slots[4]` (-1 means unslotted or outer tank wall).
 std::array<int32_t, 4> tile_co_edge_slots(const TileGrid& grid, uint32_t ti, uint32_t tj) {
   std::array<int32_t, 4> slots{-1, -1, -1, -1};

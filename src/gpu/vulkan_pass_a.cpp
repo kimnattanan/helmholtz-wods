@@ -35,6 +35,10 @@ struct GpuFrame {
   uint32_t tile_nx;
   uint32_t tile_ny;
   uint32_t slot_count;
+  uint32_t interface_count;
+  float alpha;
+  uint32_t pad0;
+  uint32_t pad1;
 };
 
 // std430 CoEdge. Array stride 48. kind: 0 vertical, 1 horizontal.
@@ -46,7 +50,7 @@ struct GpuCoEdge {
   uint32_t slot;
   uint32_t kind;
   uint32_t source_tile;
-  uint32_t pad;
+  uint32_t interface_slot;
 };
 
 // std430 SdfNode. Array stride 48; mat3x2 is column-major with stride 8.
@@ -59,7 +63,7 @@ struct GpuSdfNode {
   uint32_t pad;
 };
 
-static_assert(sizeof(GpuFrame) == 48, "Frame uniform must be 48 bytes");
+static_assert(sizeof(GpuFrame) == 64, "Frame uniform must be 64 bytes");
 static_assert(offsetof(GpuFrame, k) == 8, "Frame.k offset");
 static_assert(offsetof(GpuFrame, eps) == 12, "Frame.eps offset");
 static_assert(offsetof(GpuFrame, max_steps) == 16, "Frame.max_steps offset");
@@ -67,9 +71,12 @@ static_assert(offsetof(GpuFrame, node_count) == 28, "Frame.node_count offset");
 static_assert(offsetof(GpuFrame, radius_cap) == 32, "Frame.radius_cap offset");
 static_assert(offsetof(GpuFrame, tile_nx) == 36, "Frame.tile_nx offset");
 static_assert(offsetof(GpuFrame, slot_count) == 44, "Frame.slot_count offset");
+static_assert(offsetof(GpuFrame, interface_count) == 48, "Frame.interface_count offset");
+static_assert(offsetof(GpuFrame, alpha) == 52, "Frame.alpha offset");
 static_assert(sizeof(GpuCoEdge) == 48, "CoEdge SSBO stride must be 48");
 static_assert(offsetof(GpuCoEdge, tile_min) == 16, "CoEdge.tile_min offset");
 static_assert(offsetof(GpuCoEdge, slot) == 32, "CoEdge.slot offset");
+static_assert(offsetof(GpuCoEdge, interface_slot) == 44, "CoEdge.interface_slot offset");
 static_assert(sizeof(GpuSdfNode) == 48, "SdfNode SSBO stride must be 48");
 static_assert(offsetof(GpuSdfNode, half_extents) == 8, "SdfNode.half_extents offset");
 static_assert(offsetof(GpuSdfNode, transform) == 16, "SdfNode.transform offset");
@@ -138,7 +145,7 @@ GpuCoEdge pack_coedge(const CoEdge& edge, const TileGrid& grid) {
   gpu.slot = edge.histogram_slot.value_or(0);
   gpu.kind = edge.kind == CoEdgeKind::InteriorHorizontal ? 1u : 0u;
   gpu.source_tile = source.id.value;
-  gpu.pad = 0;
+  gpu.interface_slot = edge.interface_slot;
   return gpu;
 }
 
@@ -460,6 +467,11 @@ struct VulkanPassA::Impl {
     if (params.slot_count != grid.histogram_slots) {
       throw std::runtime_error("Pass A slot_count does not match the tile grid");
     }
+    const uint32_t interface_count =
+        params.interface_count == 0u ? grid.interface_slots : params.interface_count;
+    if (interface_count != grid.interface_slots) {
+      throw std::runtime_error("Pass A interface_count does not match the tile grid");
+    }
     if (params.tile_nx != grid.nx || params.tile_ny != grid.ny) {
       throw std::runtime_error("Pass A tile counts do not match the tile grid");
     }
@@ -494,6 +506,8 @@ struct VulkanPassA::Impl {
     frame.tile_nx = params.tile_nx;
     frame.tile_ny = params.tile_ny;
     frame.slot_count = params.slot_count;
+    frame.interface_count = interface_count;
+    frame.alpha = params.alpha;
     std::memcpy(frame_buffer.mapped, &frame, sizeof(frame));
 
     std::vector<GpuSdfNode> packed(std::max<std::size_t>(nodes.size(), 1));
@@ -620,6 +634,8 @@ void run_pass_a_demo() {
         return false;
       });
   params.slot_count = grid.histogram_slots;
+  params.interface_count = grid.interface_slots;
+  params.alpha = 1.f;
   if (params.slot_count == 0) {
     throw std::runtime_error("circle+box scene produced no slotted co-edges");
   }

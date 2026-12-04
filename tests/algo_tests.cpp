@@ -48,6 +48,33 @@ int main() {
         hwods::TileGrid::build({1.f, 1.f}, 4, 4, [](auto, auto) { return false; });
     expect(grid.tiles.size() == 16, "tile count");
     expect(grid.histogram_slots == 0, "shared empty hist");
+    expect(grid.interface_slots == 24, "4x4 empty has 24 co-edges");
+    const auto dxdy = hwods::empty_operator_tile_size(grid);
+    expect(std::fabs(dxdy[0] - 0.25f) < 1e-6f && std::fabs(dxdy[1] - 0.25f) < 1e-6f,
+           "empty operator tile is W/nx by H/ny");
+  }
+  {
+    const auto grid =
+        hwods::TileGrid::build({1.f, 1.f}, 2, 2, [](auto, auto) { return false; });
+    expect(grid.histogram_slots == 0, "empty 2x2 has no unique hist slots");
+    expect(grid.interface_slots == 4, "empty 2x2 has 4 interface slots");
+    expect(grid.co_edges.size() == 4 && grid.co_edges[0].interface_slot == 0 &&
+               grid.co_edges[3].interface_slot == 3,
+           "interface_slot is dense 0..N-1");
+    expect(static_cast<uint32_t>(hwods::TileSide::Left) == 0u &&
+               static_cast<uint32_t>(hwods::TileSide::Right) == 1u &&
+               static_cast<uint32_t>(hwods::TileSide::Bottom) == 2u &&
+               static_cast<uint32_t>(hwods::TileSide::Top) == 3u &&
+               hwods::kTileSideCount == 4u,
+           "TileSide order is left, right, bottom, top");
+  }
+  {
+    expect(std::fabs(hwods::dirichlet_on_boundary(0.f, 0.3f, 1.f) - 1.f) < 1e-6f,
+           "alpha 1 left wall");
+    expect(std::fabs(hwods::dirichlet_on_boundary(0.f, 0.3f, 1.f, 0.5f) - 0.5f) < 1e-6f,
+           "alpha 0.5 left wall");
+    expect(std::fabs(hwods::dirichlet_on_boundary(1.f, 0.3f, 1.f, 0.5f)) < 1e-6f,
+           "alpha 0.5 right wall stays 0");
   }
   {
     const auto grid = hwods::TileGrid::build({1.f, 1.f}, 4, 4, [](auto min, auto max) {

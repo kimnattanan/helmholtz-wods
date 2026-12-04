@@ -160,6 +160,8 @@ int main(int argc, char** argv) {
       a_params.tile_nx = kTileNx;
       a_params.tile_ny = kTileNy;
       a_params.slot_count = grid.histogram_slots;
+      a_params.interface_count = grid.interface_slots;
+      a_params.alpha = 1.f;
 
       const uint32_t bin_count = a_params.slot_count * (a_params.slot_count + 1u);
       hwods::VulkanPassA pass_a;
@@ -221,6 +223,8 @@ int main(int argc, char** argv) {
       c_params.tile_nx = kTileNx;
       c_params.tile_ny = kTileNy;
       c_params.slot_count = grid.histogram_slots;
+      c_params.interface_count = grid.interface_slots;
+      c_params.alpha = 1.f;
 
       hwods::VulkanPassC pass_c;
       const std::vector<hwods::Complex32> gpu_field =

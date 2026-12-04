@@ -17,7 +17,11 @@ layout(std140, binding = 0) uniform Frame {
     float radius_cap; // 32
     uint tile_nx;   // 36
     uint tile_ny;   // 40
-    uint slot_count; // 44
+    uint slot_count; // 44 packed unique co-edges / dispatch
+    uint interface_count; // 48 N; option B bins are N*(N+1)
+    float alpha;    // 52 Dirichlet scale
+    uint _pad0;     // 56
+    uint _pad1;     // 60
 } frame;
 
 struct SdfNode {
@@ -43,10 +47,10 @@ struct CoEdge {
     vec2 b;
     vec2 tile_min;
     vec2 tile_max;
-    uint slot;
-    uint kind; // 0: vertical, 1: horizontal
+    uint slot;            // histogram_slot (dispatch / seed)
+    uint kind;            // 0: vertical, 1: horizontal
     uint source_tile;
-    uint _pad;
+    uint interface_slot;  // dest / option B histogram row
 };
 
 layout(std430, binding = 3) readonly buffer CoEdges {
@@ -59,7 +63,8 @@ const int kZeroNeumann = 1;   // obstacle
 
 uint seed;
 CoEdge co_edge; // current co-edge
-int source_slots[4] = {-1, -1, -1, -1};// left, right, bottom, top; -1: empty edge
+// TileSide: 0 left, 1 right, 2 bottom, 3 top. -1: empty / outer wall.
+int source_slots[4] = {-1, -1, -1, -1};
 
 // the current co-edge to the source tile
 // 0: left/bottom, 1: right/top
@@ -249,6 +254,8 @@ bool walk_step(vec2 p, out vec2 to, out float radius, out float weight, out int 
     return true;
 }
 
+// Week 3: s/t are packed histogram_slot, stride = slot_count+1.
+// Option B: s/t are interface_slot, stride = interface_count+1, bins = N*(N+1).
 void update_histogram(uint s, uint t, vec2 w) {
     uint bin = s * (frame.slot_count + 1u) + t;
     atomicAdd(bins[bin].x, int(round(w.x * 1e6)));
@@ -327,7 +334,7 @@ void main() {
         }
         if (boundary == kZeroNeumann) continue;
         if (boundary == kDirichlet) {
-            update_histogram(slot, frame.slot_count, vec2(total_weight * (1.0 - p.x / frame.tank_size.x), 0.0));
+            update_histogram(slot, frame.slot_count, vec2(total_weight * frame.alpha * (1.0 - p.x / frame.tank_size.x), 0.0));
             break;
         };
     }

@@ -12,8 +12,8 @@ Mid-checkpoint from the proposal and `LLM_CONTEXT.md`.
 
 | Person | Core |
 |---|---|
-| ณัฐนันท์ จึงธนศิริกูล | CPU walker, histogram reference, `I − Q`, evaluation script |
-| รวินท์ โกศล | GPU Pass A / C / D, RenderDoc, timestamps |
+| รวินท์ โกศล | CPU walker, histogram reference, `I − Q`, evaluation script |
+| ณัฐนันท์ จึงธนศิริกูล | GPU Pass A / C / D, RenderDoc, timestamps |
 
 Week 4 stays out of this week: shared empty-tile operator, three-or-more obstacles, non-convex shapes, Dirichlet-only Pass B updates, local re-estimate, and the walk-count / tile-resolution ablations.
 

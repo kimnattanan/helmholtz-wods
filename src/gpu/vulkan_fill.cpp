@@ -84,7 +84,11 @@ struct PassCFrame {
   uint32_t tile_nx;
   uint32_t tile_ny;
   uint32_t slot_count;
-  uint32_t pad;
+  uint32_t interface_count;
+  float alpha;
+  uint32_t pad0;
+  uint32_t pad1;
+  uint32_t pad2;
 };
 
 struct PassCSdfNode {
@@ -104,10 +108,10 @@ struct PassCCoEdge {
   uint32_t slot;
   uint32_t kind;
   uint32_t source_tile;
-  uint32_t pad;
+  uint32_t interface_slot;
 };
 
-static_assert(sizeof(PassCFrame) == 64, "Pass C Frame uniform must be 64 bytes");
+static_assert(sizeof(PassCFrame) == 80, "Pass C Frame uniform must be 80 bytes");
 static_assert(offsetof(PassCFrame, resolution) == 8, "Pass C Frame.resolution");
 static_assert(offsetof(PassCFrame, k) == 16, "Pass C Frame.k");
 static_assert(offsetof(PassCFrame, eps) == 20, "Pass C Frame.eps");
@@ -120,11 +124,14 @@ static_assert(offsetof(PassCFrame, radius_cap) == 44, "Pass C Frame.radius_cap")
 static_assert(offsetof(PassCFrame, tile_nx) == 48, "Pass C Frame.tile_nx");
 static_assert(offsetof(PassCFrame, tile_ny) == 52, "Pass C Frame.tile_ny");
 static_assert(offsetof(PassCFrame, slot_count) == 56, "Pass C Frame.slot_count");
+static_assert(offsetof(PassCFrame, interface_count) == 60, "Pass C Frame.interface_count");
+static_assert(offsetof(PassCFrame, alpha) == 64, "Pass C Frame.alpha");
 static_assert(sizeof(PassCSdfNode) == 48, "Pass C SdfNode stride must be 48");
 static_assert(sizeof(PassCCoEdge) == 48, "Pass C CoEdge stride must be 48");
 static_assert(offsetof(PassCCoEdge, slot) == 32, "Pass C CoEdge.slot");
+static_assert(offsetof(PassCCoEdge, interface_slot) == 44, "Pass C CoEdge.interface_slot");
 
-// std140 Frame in shaders/pass_a.comp. 48 bytes, node_count still at byte 28.
+// std140 Frame in shaders/pass_a.comp. node_count still at byte 28.
 struct PassAFrame {
   float tank_size[2];
   float k;
@@ -137,12 +144,18 @@ struct PassAFrame {
   uint32_t tile_nx;
   uint32_t tile_ny;
   uint32_t slot_count;
+  uint32_t interface_count;
+  float alpha;
+  uint32_t pad0;
+  uint32_t pad1;
 };
 
-static_assert(sizeof(PassAFrame) == 48, "Pass A Frame uniform must be 48 bytes");
+static_assert(sizeof(PassAFrame) == 64, "Pass A Frame uniform must be 64 bytes");
 static_assert(offsetof(PassAFrame, node_count) == 28, "Pass A Frame.node_count");
 static_assert(offsetof(PassAFrame, radius_cap) == 32, "Pass A Frame.radius_cap");
 static_assert(offsetof(PassAFrame, slot_count) == 44, "Pass A Frame.slot_count");
+static_assert(offsetof(PassAFrame, interface_count) == 48, "Pass A Frame.interface_count");
+static_assert(offsetof(PassAFrame, alpha) == 52, "Pass A Frame.alpha");
 
 PassCSdfNode pack_pass_c_node(const SdfNode& node) {
   PassCSdfNode gpu{};
@@ -177,6 +190,7 @@ PassCCoEdge pack_pass_c_coedge(const CoEdge& edge, const TileGrid& grid) {
   gpu.slot = edge.histogram_slot.value_or(0);
   gpu.kind = edge.kind == CoEdgeKind::InteriorHorizontal ? 1u : 0u;
   gpu.source_tile = source.id.value;
+  gpu.interface_slot = edge.interface_slot;
   return gpu;
 }
 
@@ -890,6 +904,8 @@ struct VulkanFillApp::Impl {
     frame.tile_nx = pass_grid.nx;
     frame.tile_ny = pass_grid.ny;
     frame.slot_count = pass_grid.histogram_slots;
+    frame.interface_count = pass_grid.interface_slots;
+    frame.alpha = 1.f;
 
     HostBuffer frame_buffer =
         create_host_buffer(sizeof(PassCFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -1201,6 +1217,8 @@ struct VulkanFillApp::Impl {
     frame.tile_nx = pass_grid.nx;
     frame.tile_ny = pass_grid.ny;
     frame.slot_count = pass_grid.histogram_slots;
+    frame.interface_count = pass_grid.interface_slots;
+    frame.alpha = 1.f;
     pass_a_slots = frame.slot_count;
     pass_a_walks = frame.walks_per_bucket;
 

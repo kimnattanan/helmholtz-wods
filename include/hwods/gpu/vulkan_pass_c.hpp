@@ -12,7 +12,7 @@
 
 namespace hwods {
 
-/// Host copy of `Frame` in shaders/pass_c.comp (std140, 64 bytes).
+/// Host copy of `Frame` in shaders/pass_c.comp (std140, 80 bytes).
 struct PassCParams {
   std::array<float, 2> tank_size{1.f, 1.f};
   uint32_t width = 32;
@@ -26,7 +26,11 @@ struct PassCParams {
   float radius_cap = 0.15f;
   uint32_t tile_nx = 4;
   uint32_t tile_ny = 4;
+  /// Packed unique co-edges in the SSBO (`histogram_slots`).
   uint32_t slot_count = 0;
+  /// All co-edges (`interface_slots`).
+  uint32_t interface_count = 0;
+  float alpha = 1.f;
 };
 
 /// Headless Pass C runner: dispatches shaders/pass_c.comp into an RG32F storage image

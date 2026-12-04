@@ -21,7 +21,11 @@ struct PassAParams {
   float radius_cap = 0.15f;
   uint32_t tile_nx = 4;
   uint32_t tile_ny = 4;
+  /// Packed unique co-edges / Pass A dispatch count (`histogram_slots`).
   uint32_t slot_count = 0;
+  /// All co-edges (`interface_slots`). Option B histogram is `N × (N+1)`.
+  uint32_t interface_count = 0;
+  float alpha = 1.f;
 };
 
 struct PassABin {
