@@ -1,4 +1,5 @@
 #include "hwods/algo/pass_b.hpp"
+#include "hwods/algo/pass_c.hpp"
 #include "hwods/algo/sdf.hpp"
 #include "hwods/algo/tiles.hpp"
 #include "hwods/algo/walk_on_stars.hpp"
@@ -440,6 +441,104 @@ int main() {
     const float u_exact = hwods::analytical_laplace_empty_tank(0.25f, 0.25f, 1.f);
     expect(valid == 512 && std::fabs(u_sample - u_exact) < 0.05f,
            "empty-tank Pass B single interior sample matches u = 1 - x");
+  }
+  {
+    // CPU Pass C unit tests:
+    // 1) Empty-tank Laplace (k = 0) with empty-tile fallback matches u = 1 - x.
+    const auto empty_scene = hwods::SceneSdf::empty_tank(1.f, 1.f);
+    const auto empty_grid =
+        hwods::TileGrid::build({1.f, 1.f}, 4, 4, [](auto, auto) { return false; });
+    hwods::WalkConfig lap_cfg;
+    lap_cfg.k = 0.f;
+    lap_cfg.helmholtz = false;
+    lap_cfg.eps = 1e-4f;
+    lap_cfg.max_steps = 64;
+    lap_cfg.radius_cap = 0.5f;
+
+    const auto empty_field =
+        hwods::evaluate_pass_c_field(empty_scene, empty_grid, {}, 8, 8, lap_cfg, 256, 7u);
+    expect(empty_field.empty_tile_pixels == 64 && empty_field.obstacle_tile_pixels == 0,
+           "Pass C empty-tank labels all cells as empty-tile fallback");
+    std::vector<float> approx_lap;
+    std::vector<float> ref_lap;
+    for (std::size_t j = 0; j < 8; ++j) {
+      for (std::size_t i = 0; i < 8; ++i) {
+        const float x = (static_cast<float>(i) + 0.5f) / 8.f;
+        const float y = (static_cast<float>(j) + 0.5f) / 8.f;
+        approx_lap.push_back(empty_field.values[empty_field.idx(i, j)].re);
+        ref_lap.push_back(hwods::analytical_laplace_empty_tank(x, y, 1.f));
+      }
+    }
+    expect(hwods::relative_rmse(approx_lap, ref_lap) < 0.05f,
+           "Pass C empty-tile fallback matches u = 1 - x");
+
+    // 2) All-slotted 2x2 empty tank with analytical u_interface matches u = 1 - x via co-edge hits.
+    const auto slotted_grid =
+        hwods::TileGrid::build({1.f, 1.f}, 2, 2, [](auto, auto) { return true; });
+    std::vector<hwods::Complex32> u_exact_iface(slotted_grid.histogram_slots);
+    for (const auto& edge : slotted_grid.co_edges) {
+      const float x_mid = 0.5f * (edge.a[0] + edge.b[0]);
+      u_exact_iface[*edge.histogram_slot] = {1.f - x_mid, 0.f};
+    }
+    const auto slotted_field = hwods::evaluate_pass_c_field(
+        empty_scene, slotted_grid, u_exact_iface, 8, 8, lap_cfg, 256, 11u);
+    expect(slotted_field.obstacle_tile_pixels == 64 && slotted_field.empty_tile_pixels == 0,
+           "Pass C slotted grid uses obstacle-tile short walks");
+    std::vector<float> approx_slotted;
+    for (std::size_t j = 0; j < 8; ++j) {
+      for (std::size_t i = 0; i < 8; ++i) {
+        approx_slotted.push_back(slotted_field.values[slotted_field.idx(i, j)].re);
+      }
+    }
+    expect(hwods::relative_rmse(approx_slotted, ref_lap) < 0.06f,
+           "Pass C slotted tile short walks match u = 1 - x");
+
+    // 3) Full CPU hybrid pipeline (Pass A -> Pass B -> Pass C) on circle_box_scene (4x4, k=2)
+    const auto cb_scene = hwods::make_circle_box_scene(1.f, 1.f);
+    const auto cb_grid = hwods::TileGrid::build(
+        {1.f, 1.f}, 4, 4, [&cb_scene](std::array<float, 2> min, std::array<float, 2> max) {
+          const std::array<std::array<float, 2>, 5> samples{{
+              min,
+              {max[0], min[1]},
+              {min[0], max[1]},
+              max,
+              {0.5f * (min[0] + max[0]), 0.5f * (min[1] + max[1])},
+          }};
+          for (const auto& p : samples) {
+            if (cb_scene.obstacle_distance(p) <= 0.f) return true;
+          }
+          return false;
+        });
+    hwods::WalkConfig h_cfg;
+    h_cfg.k = 2.f;
+    h_cfg.helmholtz = true;
+    h_cfg.eps = 1e-4f;
+    h_cfg.max_steps = 64;
+    h_cfg.radius_cap = 0.15f;
+
+    const auto h_hist = hwods::build_pass_a_histogram(cb_scene, cb_grid, h_cfg, 64, 1u);
+    const auto h_pb = hwods::solve_pass_b(h_hist);
+    expect(h_pb.ok, "circle+box Pass B ok before Pass C");
+    const auto h_field = hwods::evaluate_pass_c_field(
+        cb_scene, cb_grid, h_pb.interface_values, 16, 16, h_cfg, 32, 1u);
+    expect(h_field.obstacle_tile_pixels > 0 && h_field.empty_tile_pixels > 0,
+           "circle+box Pass C has both obstacle-tile and empty-fallback water cells");
+
+    bool c_finite = true;
+    bool c_solid_zero = true;
+    for (std::size_t j = 0; j < 16; ++j) {
+      const float y = (static_cast<float>(j) + 0.5f) / 16.f;
+      for (std::size_t i = 0; i < 16; ++i) {
+        const float x = (static_cast<float>(i) + 0.5f) / 16.f;
+        const auto v = h_field.values[h_field.idx(i, j)];
+        if (!std::isfinite(v.re) || !std::isfinite(v.im)) c_finite = false;
+        if (cb_scene.obstacle_distance({x, y}) < h_cfg.eps && (v.re != 0.f || v.im != 0.f)) {
+          c_solid_zero = false;
+        }
+      }
+    }
+    expect(c_finite, "circle+box Pass C field finite");
+    expect(c_solid_zero, "circle+box Pass C inside obstacles is 0");
   }
 
   if (fails) {

@@ -44,6 +44,7 @@ add_library(hwods_core
   src/algo/weight.cpp
   src/algo/walk_on_stars.cpp
   src/algo/pass_b.cpp
+  src/algo/pass_c.cpp
   src/eval/laplace.cpp
   src/eval/fdm.cpp
   src/eval/rmse.cpp
@@ -58,6 +59,7 @@ endif()
 add_library(hwods_gpu
   src/gpu/vulkan_fill.cpp
   src/gpu/vulkan_pass_a.cpp
+  src/gpu/vulkan_pass_c.cpp
   src/gpu/submit_timer.cpp
 )
 target_include_directories(hwods_gpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -83,9 +85,12 @@ target_link_libraries(pass-a-check PRIVATE hwods_core)
 add_executable(pass-b-check scripts/pass_b_check.cpp)
 target_link_libraries(pass-b-check PRIVATE hwods_core)
 
+add_executable(hybrid-check scripts/hybrid_check.cpp)
+target_link_libraries(hybrid-check PRIVATE hwods_gpu hwods_core)
+
 add_executable(hwods_tests tests/algo_tests.cpp)
 target_link_libraries(hwods_tests PRIVATE hwods_core)
 enable_testing()
 add_test(NAME algo_tests COMMAND hwods_tests)
 
-install(TARGETS helmholtz-wods laplace-check helmholtz-check pass-a-check pass-b-check RUNTIME DESTINATION bin)
+install(TARGETS helmholtz-wods laplace-check helmholtz-check pass-a-check pass-b-check hybrid-check RUNTIME DESTINATION bin)
