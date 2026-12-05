@@ -209,7 +209,7 @@ int main() {
     expect(w_right.endpoint[0] >= 0.5f - side_cfg.eps * 4.f, "right-tile walk stays in right tile");
   }
   {
-    // Empty tile edge rule: reaching an unslotted SharedEmpty edge returns None (adds nothing)
+    // Week 4 Pass A dest rule: reaching a SharedEmpty edge returns CoEdge + interface_slot (not None)
     const auto scene = hwods::SceneSdf::empty_tank(1.f, 1.f);
     // Only tile (3, 2) touches an obstacle -> tile (3, 1) has top slotted, right tank wall,
     // and left + bottom SharedEmpty.
@@ -235,23 +235,24 @@ int main() {
     cfg.max_steps = 64;
     cfg.radius_cap = 0.15f;
 
-    uint32_t empty_exits = 0;
+    uint32_t empty_coedge_exits = 0;
     uint32_t invalid_slots = 0;
     for (uint32_t w = 0; w < 128; ++w) {
       uint32_t s = hwods::co_edge_walk_seed(13u, *target_edge->histogram_slot, w);
       const auto res = hwods::walk_from_co_edge(
           scene, grid, *target_edge, target_edge->left_or_bottom, cfg, s);
-      if (res.exit == hwods::CoEdgeExitKind::None) {
-        ++empty_exits;
-        if (res.dest_slot.has_value()) ++invalid_slots;
-      } else if (res.exit == hwods::CoEdgeExitKind::CoEdge) {
-        if (!res.dest_slot.has_value() || *res.dest_slot >= grid.histogram_slots) {
+      if (res.exit == hwods::CoEdgeExitKind::CoEdge) {
+        if (!res.dest_slot.has_value() || *res.dest_slot >= grid.interface_slots) {
           ++invalid_slots;
+        }
+        if (!res.dest_histogram_slot.has_value()) {
+          ++empty_coedge_exits;
         }
       }
     }
-    expect(empty_exits > 0, "walks reaching SharedEmpty edges terminate with None");
-    expect(invalid_slots == 0, "no invalid dest_slot on empty edge exits");
+    expect(empty_coedge_exits > 0,
+           "walks reaching SharedEmpty edges return CoEdge + interface_slot");
+    expect(invalid_slots == 0, "all CoEdge exits have valid interface_slot");
   }
   {
     // Pass A histogram on week 3 circle+box scene (4x4, k=2, Helmholtz)
@@ -470,72 +471,154 @@ int main() {
            "empty-tank Pass B single interior sample matches u = 1 - x");
   }
   {
-    // CPU Pass C unit tests:
-    // 1) Empty-tank Laplace (k = 0) with empty-tile fallback matches u = 1 - x.
+    // Week 4 shared empty operator Q_empty, stamping, alpha scaling, and CPU Pass C (no fallback)
     const auto empty_scene = hwods::SceneSdf::empty_tank(1.f, 1.f);
     const auto empty_grid =
         hwods::TileGrid::build({1.f, 1.f}, 4, 4, [](auto, auto) { return false; });
+    expect(empty_grid.histogram_slots == 0 && empty_grid.interface_slots == 24,
+           "4x4 empty tank has 0 histogram slots and 24 interface slots");
+
     hwods::WalkConfig lap_cfg;
     lap_cfg.k = 0.f;
     lap_cfg.helmholtz = false;
     lap_cfg.eps = 1e-4f;
-    lap_cfg.max_steps = 64;
-    lap_cfg.radius_cap = 0.5f;
+    lap_cfg.max_steps = 128;
+    lap_cfg.radius_cap = 0.15f;
 
-    const auto empty_field =
-        hwods::evaluate_pass_c_field(empty_scene, empty_grid, {}, 8, 8, lap_cfg, 256, 7u);
-    expect(empty_field.empty_tile_pixels == 64 && empty_field.obstacle_tile_pixels == 0,
-           "Pass C empty-tank labels all cells as empty-tile fallback");
+    const auto q_empty = hwods::estimate_empty_tile_operator(
+        hwods::empty_operator_tile_size(empty_grid), lap_cfg, 2048, 7u);
+    expect(q_empty.mean_steps > 0.f, "Q_empty recorded mean steps");
+
+    hwods::PassAHistogram stamped;
+    hwods::stamp_empty_operator(stamped, empty_grid, q_empty, 1.f);
+    expect(stamped.slot_count == empty_grid.interface_slots,
+           "stamped empty histogram has N = interface_slots");
+
+    // Two distant interior vertical empty co-edges (neither touching tank wall) stamp equal rows.
+    // On 4x4, vertical edges are j*3 + i: (i=1, j=1) -> idx 4, (i=1, j=2) -> idx 7.
+    auto extract_sorted_nonzero = [&](uint32_t row) {
+      std::vector<float> vals;
+      for (uint32_t t = 0; t < stamped.slot_count; ++t) {
+        const float v = stamped.q_at(row, t).re;
+        if (v > 0.f) vals.push_back(v);
+      }
+      std::sort(vals.begin(), vals.end());
+      return vals;
+    };
+    const auto row_a = extract_sorted_nonzero(4u);
+    const auto row_b = extract_sorted_nonzero(7u);
+    expect(row_a.size() == row_b.size() && !row_a.empty(),
+           "two distant empty co-edges have equal neighbor count");
+    expect(hwods::relative_rmse(row_a, row_b) <= 1e-2f,
+           "two distant empty tiles stamp equal rows <= 1e-2");
+
+    // Empty tank, k = 0, alpha = 0.5 -> Pass B midpoints match 0.5 * (1 - x)
+    hwods::PassAHistogram stamped_half;
+    hwods::stamp_empty_operator(stamped_half, empty_grid, q_empty, 0.5f);
+    const auto pb_half = hwods::solve_pass_b(stamped_half);
+    expect(pb_half.ok && pb_half.interface_values.size() == empty_grid.interface_slots,
+           "empty-tank alpha=0.5 Pass B ok");
+    float max_half_err = 0.f;
+    for (const auto& edge : empty_grid.co_edges) {
+      const float x_mid = 0.5f * (edge.a[0] + edge.b[0]);
+      const float expected = hwods::dirichlet_on_boundary(x_mid, 0.5f, 1.f, 0.5f);
+      max_half_err = std::max(
+          max_half_err, std::fabs(pb_half.interface_values[edge.interface_slot].re - expected));
+    }
+    expect(max_half_err < 0.02f, "empty-tank alpha=0.5 Pass B midpoints match 0.5*(1 - x)");
+
+    // Empty tank, k = 0, alpha = 1.0 -> Pass C with shared operator (no fallback) within 1% of 1 - x.
+    // On 16x16 tiles, piecewise-constant co-edge discretization error is O(dx) < 1%.
+    const auto fine_empty_grid =
+        hwods::TileGrid::build({1.f, 1.f}, 16, 16, [](auto, auto) { return false; });
+    const auto q_empty_16 = hwods::estimate_empty_tile_operator(
+        hwods::empty_operator_tile_size(fine_empty_grid), lap_cfg, 2048, 23u);
+    hwods::PassAHistogram stamped_16;
+    hwods::stamp_empty_operator(stamped_16, fine_empty_grid, q_empty_16, 1.f);
+    const auto pb_16 = hwods::solve_pass_b(stamped_16);
+    expect(pb_16.ok, "empty-tank 16x16 alpha=1 Pass B ok");
+    const auto empty_field = hwods::evaluate_pass_c_field(
+        empty_scene, fine_empty_grid, pb_16.interface_values, 16, 16, lap_cfg, 512, 17u);
+    expect(empty_field.water_pixels == 256 &&
+               empty_field.tile_capped_pixels == empty_field.water_pixels,
+           "Pass C all water pixels used tile-capped walks (no fallback)");
     std::vector<float> approx_lap;
     std::vector<float> ref_lap;
-    for (std::size_t j = 0; j < 8; ++j) {
-      for (std::size_t i = 0; i < 8; ++i) {
-        const float x = (static_cast<float>(i) + 0.5f) / 8.f;
-        const float y = (static_cast<float>(j) + 0.5f) / 8.f;
+    for (std::size_t j = 0; j < 16; ++j) {
+      for (std::size_t i = 0; i < 16; ++i) {
+        const float x = (static_cast<float>(i) + 0.5f) / 16.f;
+        const float y = (static_cast<float>(j) + 0.5f) / 16.f;
         approx_lap.push_back(empty_field.values[empty_field.idx(i, j)].re);
         ref_lap.push_back(hwods::analytical_laplace_empty_tank(x, y, 1.f));
       }
     }
-    expect(hwods::relative_rmse(approx_lap, ref_lap) < 0.05f,
-           "Pass C empty-tile fallback matches u = 1 - x");
-
-    // 2) All-slotted 2x2 empty tank with analytical u_interface matches u = 1 - x via co-edge hits.
-    const auto slotted_grid =
-        hwods::TileGrid::build({1.f, 1.f}, 2, 2, [](auto, auto) { return true; });
-    std::vector<hwods::Complex32> u_exact_iface(slotted_grid.histogram_slots);
-    for (const auto& edge : slotted_grid.co_edges) {
-      const float x_mid = 0.5f * (edge.a[0] + edge.b[0]);
-      u_exact_iface[*edge.histogram_slot] = {1.f - x_mid, 0.f};
+    const float empty_c_rmse = hwods::relative_rmse(approx_lap, ref_lap);
+    if (empty_c_rmse > 0.01f) {
+      float max_pb_err = 0.f;
+      for (const auto& e : fine_empty_grid.co_edges) {
+        const float xm = 0.5f * (e.a[0] + e.b[0]);
+        max_pb_err = std::max(max_pb_err, std::fabs(pb_16.interface_values[e.interface_slot].re - (1.f - xm)));
+      }
+      std::cerr << "  empty_c_rmse=" << empty_c_rmse << " max_pb_err=" << max_pb_err << "\n";
     }
-    const auto slotted_field = hwods::evaluate_pass_c_field(
-        empty_scene, slotted_grid, u_exact_iface, 8, 8, lap_cfg, 256, 11u);
-    expect(slotted_field.obstacle_tile_pixels == 64 && slotted_field.empty_tile_pixels == 0,
-           "Pass C slotted grid uses obstacle-tile short walks");
-    std::vector<float> approx_slotted;
-    for (std::size_t j = 0; j < 8; ++j) {
-      for (std::size_t i = 0; i < 8; ++i) {
-        approx_slotted.push_back(slotted_field.values[slotted_field.idx(i, j)].re);
+    expect(empty_c_rmse <= 0.01f,
+           "Pass C empty-tank with shared Q_empty (no fallback) <= 1% of u = 1 - x");
+
+    // Dirty set: translating the example-scene box (node 2) by (+0.02, 0) only marks touching
+    // co-edges dirty, leaves empty tiles untouched, and keeps Q_empty bytes unchanged.
+    auto ex_before = hwods::make_example_scene(1.f, 1.f);
+    auto ex_after = ex_before;
+    const auto old_box_c = ex_before.obstacles[2].transform[2];
+    const auto box_he = ex_before.obstacles[2].half_extents;
+    ex_after.obstacles[2].transform[2][0] += 0.02f;
+    const auto new_box_c = ex_after.obstacles[2].transform[2];
+    const hwods::Aabb2 moved_aabb{
+        {std::min(old_box_c[0], new_box_c[0]) - box_he[0],
+         std::min(old_box_c[1], new_box_c[1]) - box_he[1]},
+        {std::max(old_box_c[0], new_box_c[0]) + box_he[0],
+         std::max(old_box_c[1], new_box_c[1]) + box_he[1]},
+    };
+    auto build_5pt_grid = [](const hwods::SceneSdf& sc) {
+      return hwods::TileGrid::build(
+          sc.tank_size, 4, 4, [&sc](std::array<float, 2> min, std::array<float, 2> max) {
+            const std::array<std::array<float, 2>, 5> samples{{
+                min,
+                {max[0], min[1]},
+                {min[0], max[1]},
+                max,
+                {0.5f * (min[0] + max[0]), 0.5f * (min[1] + max[1])},
+            }};
+            for (const auto& p : samples) {
+              if (sc.obstacle_distance(p) <= 0.f) return true;
+            }
+            return false;
+          });
+    };
+    const auto grid_before = build_5pt_grid(ex_before);
+    const auto grid_after = build_5pt_grid(ex_after);
+    const auto q_empty_snapshot = q_empty.q;
+    const auto dirty = hwods::dirty_histogram_slots(grid_before, grid_after, moved_aabb);
+    expect(!dirty.empty() && dirty.size() < grid_after.histogram_slots,
+           "moving box marks strict subset of unique histogram_slots dirty");
+    bool dirty_hits_empty = false;
+    for (uint32_t dslot : dirty) {
+      for (const auto& e : grid_after.co_edges) {
+        if (e.histogram_slot && *e.histogram_slot == dslot) {
+          if (!e.touches_obstacle) dirty_hits_empty = true;
+        }
       }
     }
-    expect(hwods::relative_rmse(approx_slotted, ref_lap) < 0.06f,
-           "Pass C slotted tile short walks match u = 1 - x");
+    expect(!dirty_hits_empty, "dirty set does not mark empty co-edges");
+    bool q_empty_unchanged = true;
+    for (std::size_t i = 0; i < q_empty.q.size(); ++i) {
+      if (q_empty.q[i].re != q_empty_snapshot[i].re ||
+          q_empty.q[i].im != q_empty_snapshot[i].im) {
+        q_empty_unchanged = false;
+      }
+    }
+    expect(q_empty_unchanged, "Q_empty bytes unchanged after box move");
 
-    // 3) Full CPU hybrid pipeline (Pass A -> Pass B -> Pass C) on circle_box_scene (4x4, k=2)
-    const auto cb_scene = hwods::make_circle_box_scene(1.f, 1.f);
-    const auto cb_grid = hwods::TileGrid::build(
-        {1.f, 1.f}, 4, 4, [&cb_scene](std::array<float, 2> min, std::array<float, 2> max) {
-          const std::array<std::array<float, 2>, 5> samples{{
-              min,
-              {max[0], min[1]},
-              {min[0], max[1]},
-              max,
-              {0.5f * (min[0] + max[0]), 0.5f * (min[1] + max[1])},
-          }};
-          for (const auto& p : samples) {
-            if (cb_scene.obstacle_distance(p) <= 0.f) return true;
-          }
-          return false;
-        });
+    // Full Week 4 CPU hybrid pipeline on make_example_scene (4x4, k=2)
     hwods::WalkConfig h_cfg;
     h_cfg.k = 2.f;
     h_cfg.helmholtz = true;
@@ -543,13 +626,17 @@ int main() {
     h_cfg.max_steps = 64;
     h_cfg.radius_cap = 0.15f;
 
-    const auto h_hist = hwods::build_pass_a_histogram(cb_scene, cb_grid, h_cfg, 64, 1u);
+    const auto h_hist =
+        hwods::build_pass_a_interface_histogram(ex_before, grid_before, h_cfg, 64, 1u);
+    expect(h_hist.slot_count == grid_before.interface_slots,
+           "Week 4 Pass A interface histogram has size N = interface_slots");
     const auto h_pb = hwods::solve_pass_b(h_hist);
-    expect(h_pb.ok, "circle+box Pass B ok before Pass C");
+    expect(h_pb.ok && h_pb.interface_values.size() == grid_before.interface_slots,
+           "example_scene Week 4 Pass B ok");
     const auto h_field = hwods::evaluate_pass_c_field(
-        cb_scene, cb_grid, h_pb.interface_values, 16, 16, h_cfg, 32, 1u);
-    expect(h_field.obstacle_tile_pixels > 0 && h_field.empty_tile_pixels > 0,
-           "circle+box Pass C has both obstacle-tile and empty-fallback water cells");
+        ex_before, grid_before, h_pb.interface_values, 16, 16, h_cfg, 32, 1u);
+    expect(h_field.water_pixels > 0 && h_field.tile_capped_pixels == h_field.water_pixels,
+           "example_scene Pass C all water pixels tile-capped");
 
     bool c_finite = true;
     bool c_solid_zero = true;
@@ -559,13 +646,13 @@ int main() {
         const float x = (static_cast<float>(i) + 0.5f) / 16.f;
         const auto v = h_field.values[h_field.idx(i, j)];
         if (!std::isfinite(v.re) || !std::isfinite(v.im)) c_finite = false;
-        if (cb_scene.obstacle_distance({x, y}) < h_cfg.eps && (v.re != 0.f || v.im != 0.f)) {
+        if (ex_before.obstacle_distance({x, y}) < h_cfg.eps && (v.re != 0.f || v.im != 0.f)) {
           c_solid_zero = false;
         }
       }
     }
-    expect(c_finite, "circle+box Pass C field finite");
-    expect(c_solid_zero, "circle+box Pass C inside obstacles is 0");
+    expect(c_finite, "example_scene Pass C field finite");
+    expect(c_solid_zero, "example_scene Pass C inside obstacles is 0");
   }
 
   if (fails) {

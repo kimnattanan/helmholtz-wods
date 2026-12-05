@@ -27,36 +27,13 @@ std::array<float, 2> sample_full_direction(uint32_t& seed) {
   return {std::cos(theta), std::sin(theta)};
 }
 
-/// Find the 4 co-edge slots (TileSide: left, right, bottom, top) surrounding tile `(ti, tj)`.
-/// Matches pass_c.comp's `source_slots[4]` (-1 means unslotted or outer tank wall).
-std::array<int32_t, 4> tile_co_edge_slots(const TileGrid& grid, uint32_t ti, uint32_t tj) {
+/// Find the 4 interior co-edge `interface_slot`s (Left, Right, Bottom, Top) surrounding `tile_id`.
+/// Returns -1 for any side that lies on the outer Dirichlet tank wall.
+std::array<int32_t, 4> tile_interface_slots(const TileGrid& grid, TileId tile_id) {
   std::array<int32_t, 4> slots{-1, -1, -1, -1};
-  const std::size_t vert_count =
-      static_cast<std::size_t>(grid.ny) * (grid.nx - 1u);
-
-  if (ti > 0u) {
-    const std::size_t idx = static_cast<std::size_t>(tj) * (grid.nx - 1u) + (ti - 1u);
-    if (grid.co_edges[idx].histogram_slot.has_value()) {
-      slots[0] = static_cast<int32_t>(*grid.co_edges[idx].histogram_slot);
-    }
-  }
-  if (ti + 1u < grid.nx) {
-    const std::size_t idx = static_cast<std::size_t>(tj) * (grid.nx - 1u) + ti;
-    if (grid.co_edges[idx].histogram_slot.has_value()) {
-      slots[1] = static_cast<int32_t>(*grid.co_edges[idx].histogram_slot);
-    }
-  }
-  if (tj > 0u) {
-    const std::size_t idx =
-        vert_count + static_cast<std::size_t>(tj - 1u) * grid.nx + ti;
-    if (grid.co_edges[idx].histogram_slot.has_value()) {
-      slots[2] = static_cast<int32_t>(*grid.co_edges[idx].histogram_slot);
-    }
-  }
-  if (tj + 1u < grid.ny) {
-    const std::size_t idx = vert_count + static_cast<std::size_t>(tj) * grid.nx + ti;
-    if (grid.co_edges[idx].histogram_slot.has_value()) {
-      slots[3] = static_cast<int32_t>(*grid.co_edges[idx].histogram_slot);
+  for (uint32_t s = 0; s < kTileSideCount; ++s) {
+    if (const auto edge_idx = tile_side_co_edge(grid, tile_id, static_cast<TileSide>(s))) {
+      slots[s] = static_cast<int32_t>(grid.co_edges[*edge_idx].interface_slot);
     }
   }
   return slots;
@@ -103,36 +80,38 @@ struct PassCStepResult {
 PassCStepResult pass_c_walk_step(const SceneSdf& scene, std::array<float, 2> p,
                                  const Tile& tile,
                                  const std::array<int32_t, 4>& source_slots,
-                                 const WalkConfig& cfg, bool skip_tile_boundary,
-                                 uint32_t& seed) {
+                                 const WalkConfig& cfg, uint32_t& seed) {
   PassCStepResult out;
   const SdfQuery q = scene.query(p, cfg.eps);
   if (q.distance <= cfg.eps) {
     out.ok = true;
-    out.to = p;
     out.weight = 1.f;
-    out.boundary = (q.boundary == BoundaryKind::Dirichlet) ? PassCHit::Dirichlet
-                                                           : PassCHit::ZeroNeumann;
+    if (q.boundary == BoundaryKind::Dirichlet) {
+      out.to = p;
+      out.boundary = PassCHit::Dirichlet;
+    } else {
+      const float push = cfg.eps * 2.f - q.distance;
+      out.to = {p[0] + q.gradient[0] * push, p[1] + q.gradient[1] * push};
+      out.boundary = PassCHit::ZeroNeumann;
+    }
     return out;
   }
 
   float radius = std::min(q.distance, cfg.radius_cap);
-  if (!skip_tile_boundary) {
-    std::array<float, 4> edge_dist{};
-    std::array<uint32_t, 4> edge_id{};
-    sorted_tile_distances(p, tile, edge_dist, edge_id);
-    for (int i = 0; i < 4; ++i) {
-      const int32_t slot = source_slots[edge_id[i]];
-      if (slot != -1 && edge_dist[i] < cfg.eps) {
-        out.ok = true;
-        out.to = p;
-        out.weight = 1.f;
-        out.boundary = PassCHit::None;
-        out.hit_slot = slot;
-        return out;
-      }
-      radius = std::min(radius, edge_dist[i]);
+  std::array<float, 4> edge_dist{};
+  std::array<uint32_t, 4> edge_id{};
+  sorted_tile_distances(p, tile, edge_dist, edge_id);
+  for (int i = 0; i < 4; ++i) {
+    const int32_t slot = source_slots[edge_id[i]];
+    if (slot != -1 && edge_dist[i] < cfg.eps) {
+      out.ok = true;
+      out.to = p;
+      out.weight = 1.f;
+      out.boundary = PassCHit::None;
+      out.hit_slot = slot;
+      return out;
     }
+    radius = std::min(radius, edge_dist[i]);
   }
 
   const auto w = pass_c_step_weight(cfg, radius);
@@ -179,8 +158,7 @@ Complex32 estimate_pass_c_at_point(const SceneSdf& scene, const TileGrid& grid,
                                    std::array<float, 2> p0, const WalkConfig& cfg,
                                    uint32_t walks_per_pixel, uint32_t seed0,
                                    uint32_t px, uint32_t py, uint32_t width,
-                                   bool* used_empty_fallback) {
-  if (used_empty_fallback) *used_empty_fallback = false;
+                                   uint64_t* out_total_steps) {
   if (walks_per_pixel == 0u) return Complex32::zero();
   if (!scene.obstacles.empty() && scene.obstacle_distance(p0) < cfg.eps) {
     return Complex32::zero();
@@ -195,25 +173,24 @@ Complex32 estimate_pass_c_at_point(const SceneSdf& scene, const TileGrid& grid,
       static_cast<uint32_t>(std::max(0.f, std::floor(p0[1] / tile_h))),
       grid.ny - 1u);
 
-  const Tile& tile = grid.tiles[static_cast<std::size_t>(tj) * grid.nx + ti];
-  const bool skip_tile_boundary = !tile.touches_obstacle;
-  if (used_empty_fallback) *used_empty_fallback = skip_tile_boundary;
-
-  const std::array<int32_t, 4> source_slots =
-      skip_tile_boundary ? std::array<int32_t, 4>{-1, -1, -1, -1}
-                         : tile_co_edge_slots(grid, ti, tj);
+  const TileId tile_id{tj * grid.nx + ti};
+  const Tile& tile = grid.tiles[tile_id.value];
+  const std::array<int32_t, 4> source_slots = tile_interface_slots(grid, tile_id);
 
   Complex32 accum = Complex32::zero();
+  uint32_t completed_walks = 0;
   for (uint32_t w_id = 0; w_id < walks_per_pixel; ++w_id) {
     uint32_t seed = pass_c_walk_seed(seed0, px, py, width, w_id);
     std::array<float, 2> p = p0;
     float total_weight = 1.f;
     Complex32 result = Complex32::zero();
+    bool exited = false;
 
     for (uint32_t step_idx = 0; step_idx < cfg.max_steps; ++step_idx) {
-      const PassCStepResult step = pass_c_walk_step(
-          scene, p, tile, source_slots, cfg, skip_tile_boundary, seed);
+      const PassCStepResult step =
+          pass_c_walk_step(scene, p, tile, source_slots, cfg, seed);
       if (!step.ok) break;
+      if (out_total_steps) *out_total_steps += 1u;
       total_weight *= step.weight;
       p = step.to;
 
@@ -222,19 +199,26 @@ Complex32 estimate_pass_c_at_point(const SceneSdf& scene, const TileGrid& grid,
         if (slot < u_interface.size()) {
           result = u_interface[slot] * total_weight;
         }
+        exited = true;
         break;
       }
       if (step.boundary == PassCHit::ZeroNeumann) continue;
       if (step.boundary == PassCHit::Dirichlet) {
-        const float u_b = dirichlet_on_boundary(p[0], p[1], scene.tank_size[0]);
+        const float u_b =
+            dirichlet_on_boundary(p[0], p[1], scene.tank_size[0], cfg.alpha);
         result = Complex32{total_weight * u_b, 0.f};
+        exited = true;
         break;
       }
     }
-    accum = accum + result;
+    if (exited) {
+      accum = accum + result;
+      ++completed_walks;
+    }
   }
 
-  return accum / static_cast<float>(walks_per_pixel);
+  return completed_walks > 0u ? (accum / static_cast<float>(completed_walks))
+                              : Complex32::zero();
 }
 
 PassCField evaluate_pass_c_field(const SceneSdf& scene, const TileGrid& grid,
@@ -251,6 +235,7 @@ PassCField evaluate_pass_c_field(const SceneSdf& scene, const TileGrid& grid,
 
   const float hx = scene.tank_size[0] / static_cast<float>(nx);
   const float hy = scene.tank_size[1] / static_cast<float>(ny);
+  uint64_t total_steps = 0;
 
   for (std::size_t j = 0; j < ny; ++j) {
     const float y = (static_cast<float>(j) + 0.5f) * hy;
@@ -261,18 +246,21 @@ PassCField evaluate_pass_c_field(const SceneSdf& scene, const TileGrid& grid,
         field.values[field.idx(i, j)] = Complex32::zero();
         continue;
       }
-      bool used_empty_fallback = false;
       field.values[field.idx(i, j)] = estimate_pass_c_at_point(
           scene, grid, u_interface, p0, cfg, walks_per_pixel, seed0,
           static_cast<uint32_t>(i), static_cast<uint32_t>(j),
-          static_cast<uint32_t>(nx), &used_empty_fallback);
-      if (used_empty_fallback) {
-        ++field.empty_tile_pixels;
-      } else {
-        ++field.obstacle_tile_pixels;
-      }
+          static_cast<uint32_t>(nx), &total_steps);
+      ++field.water_pixels;
+      ++field.tile_capped_pixels;
     }
   }
+
+  const uint64_t total_walks =
+      static_cast<uint64_t>(field.water_pixels) * walks_per_pixel;
+  field.mean_steps =
+      total_walks > 0u
+          ? static_cast<float>(total_steps) / static_cast<float>(total_walks)
+          : 0.f;
   return field;
 }
 

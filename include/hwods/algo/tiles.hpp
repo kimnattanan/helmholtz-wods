@@ -66,4 +66,25 @@ inline std::array<float, 2> empty_operator_tile_size(const TileGrid& grid) {
           grid.tank_size[1] / static_cast<float>(grid.ny)};
 }
 
+struct Aabb2 {
+  std::array<float, 2> min{0.f, 0.f};
+  std::array<float, 2> max{0.f, 0.f};
+
+  bool overlaps(std::array<float, 2> box_min, std::array<float, 2> box_max) const {
+    return min[0] <= box_max[0] && max[0] >= box_min[0] &&
+           min[1] <= box_max[1] && max[1] >= box_min[1];
+  }
+};
+
+/// Return the index into `grid.co_edges` (equal to `interface_slot`) for `side` of `tile_id`,
+/// or `std::nullopt` if that side lies on the outer tank wall.
+std::optional<uint32_t> tile_side_co_edge(const TileGrid& grid, TileId tile_id, TileSide side);
+
+/// Return unique `histogram_slot`s in `grid_after` that must be re-estimated after an obstacle
+/// moves within `moved_aabb` (union of old and new AABBs): co-edges whose `touches_obstacle`
+/// flipped or whose adjacent tiles overlap `moved_aabb`. Empty tiles / `Q_empty` stay untouched.
+std::vector<uint32_t> dirty_histogram_slots(const TileGrid& grid_before,
+                                            const TileGrid& grid_after,
+                                            const Aabb2& moved_aabb);
+
 }  // namespace hwods

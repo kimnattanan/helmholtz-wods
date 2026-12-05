@@ -24,10 +24,11 @@ struct FdmGrid {
   std::size_t ny = 0;
   std::array<float, 2> tank_size{1.f, 1.f};
   float k = 0.f;
+  float alpha = 1.f;
   std::vector<Complex32> values;
 
   static FdmGrid zeros(std::size_t nx, std::size_t ny, std::array<float, 2> tank_size,
-                       float k);
+                       float k, float alpha = 1.f);
   std::size_t idx(std::size_t i, std::size_t j) const { return j * nx + i; }
 };
 

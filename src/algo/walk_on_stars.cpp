@@ -68,6 +68,7 @@ std::array<float, 2> sample_co_edge_direction(uint32_t& seed, uint32_t kind_idx,
 struct TileBoundaryHit {
   CoEdgeExitKind exit = CoEdgeExitKind::None;
   std::optional<uint32_t> dest_slot;
+  std::optional<uint32_t> dest_histogram_slot;
 };
 
 std::optional<TileBoundaryHit> check_tile_boundary_exit(
@@ -94,40 +95,56 @@ std::optional<TileBoundaryHit> check_tile_boundary_exit(
 
   if (best_side >= 4u || best_dist > eps) return std::nullopt;
 
-  const uint32_t ti = source_tile.value % grid.nx;
-  const uint32_t tj = source_tile.value / grid.nx;
-
-  if ((best_side == 0u && ti == 0u) ||
-      (best_side == 1u && ti + 1u == grid.nx) ||
-      (best_side == 2u && tj == 0u) ||
-      (best_side == 3u && tj + 1u == grid.ny)) {
-    return TileBoundaryHit{CoEdgeExitKind::Dirichlet, std::nullopt};
+  const auto edge_idx =
+      tile_side_co_edge(grid, source_tile, static_cast<TileSide>(best_side));
+  if (!edge_idx.has_value()) {
+    return TileBoundaryHit{CoEdgeExitKind::Dirichlet, std::nullopt, std::nullopt};
   }
 
-  const std::size_t vert_count =
-      static_cast<std::size_t>(grid.ny) * (grid.nx - 1u);
-  std::size_t edge_idx = 0;
-  switch (best_side) {
-    case 0u:
-      edge_idx = static_cast<std::size_t>(tj) * (grid.nx - 1u) + (ti - 1u);
-      break;
-    case 1u:
-      edge_idx = static_cast<std::size_t>(tj) * (grid.nx - 1u) + ti;
-      break;
-    case 2u:
-      edge_idx = vert_count + static_cast<std::size_t>(tj - 1u) * grid.nx + ti;
-      break;
-    default:
-      edge_idx = vert_count + static_cast<std::size_t>(tj) * grid.nx + ti;
-      break;
-  }
+  const CoEdge& hit_edge = grid.co_edges[*edge_idx];
+  return TileBoundaryHit{CoEdgeExitKind::CoEdge, hit_edge.interface_slot,
+                         hit_edge.histogram_slot};
+}
 
-  const CoEdge& hit_edge = grid.co_edges[edge_idx];
-  if (!hit_edge.histogram_slot.has_value()) {
-    // Reached an empty (unslotted) tile edge: terminate and add nothing.
-    return TileBoundaryHit{CoEdgeExitKind::None, std::nullopt};
+bool co_edge_is_horizontal(const CoEdge& edge) {
+  if (edge.kind == CoEdgeKind::InteriorHorizontal) return true;
+  if (edge.kind == CoEdgeKind::InteriorVertical) return false;
+  return std::fabs(edge.a[1] - edge.b[1]) <= std::fabs(edge.a[0] - edge.b[0]);
+}
+
+std::array<float, 2> tile_side_midpoint(const Tile& tile, TileSide side) {
+  switch (side) {
+    case TileSide::Left:
+      return {tile.min[0], 0.5f * (tile.min[1] + tile.max[1])};
+    case TileSide::Right:
+      return {tile.max[0], 0.5f * (tile.min[1] + tile.max[1])};
+    case TileSide::Bottom:
+      return {0.5f * (tile.min[0] + tile.max[0]), tile.min[1]};
+    case TileSide::Top:
+      return {0.5f * (tile.min[0] + tile.max[0]), tile.max[1]};
   }
-  return TileBoundaryHit{CoEdgeExitKind::CoEdge, hit_edge.histogram_slot};
+  return tile.center();
+}
+
+void stamp_tile_side_from_empty_op(PassAHistogram& hist, const TileGrid& grid,
+                                   uint32_t row_interface_slot, TileId tile_id,
+                                   TileSide from_side, const EmptyTileOperator& op,
+                                   float weight_scale, float alpha) {
+  const Tile& tile = grid.tiles[tile_id.value];
+  for (uint32_t to_idx = 0; to_idx < kTileSideCount; ++to_idx) {
+    const TileSide to_side = static_cast<TileSide>(to_idx);
+    const Complex32 w = op.at(from_side, to_side) * weight_scale;
+    const auto dest_edge_idx = tile_side_co_edge(grid, tile_id, to_side);
+    if (dest_edge_idx.has_value()) {
+      const uint32_t dest_iface = grid.co_edges[*dest_edge_idx].interface_slot;
+      hist.q_at(row_interface_slot, dest_iface) =
+          hist.q_at(row_interface_slot, dest_iface) + w;
+    } else {
+      const auto mid = tile_side_midpoint(tile, to_side);
+      const float g = dirichlet_on_boundary(mid[0], mid[1], grid.tank_size[0], alpha);
+      hist.b[row_interface_slot] = hist.b[row_interface_slot] + w * g;
+    }
+  }
 }
 
 }  // namespace
@@ -212,14 +229,12 @@ CoEdgeWalkResult walk_from_co_edge(const SceneSdf& scene, const TileGrid& grid,
                                    const CoEdge& edge, TileId source_tile,
                                    const WalkConfig& cfg, uint32_t& seed) {
   CoEdgeWalkResult result;
-  if (edge.kind == CoEdgeKind::SharedEmpty ||
-      source_tile.value >= grid.tiles.size()) {
+  if (source_tile.value >= grid.tiles.size()) {
     return result;
   }
 
   const Tile& tile = grid.tiles[source_tile.value];
-  const uint32_t kind_idx =
-      (edge.kind == CoEdgeKind::InteriorHorizontal) ? 1u : 0u;
+  const uint32_t kind_idx = co_edge_is_horizontal(edge) ? 1u : 0u;
 
   const float t = unit_random(seed);
   std::array<float, 2> p{
@@ -249,11 +264,21 @@ CoEdgeWalkResult walk_from_co_edge(const SceneSdf& scene, const TileGrid& grid,
 
     const SdfQuery q = scene.query(p, cfg.eps);
     if (q.distance <= cfg.eps) {
-      result.endpoint = p;
-      result.exit = (q.boundary == BoundaryKind::Dirichlet)
-                        ? CoEdgeExitKind::Dirichlet
-                        : CoEdgeExitKind::None;
-      return result;
+      if (q.boundary == BoundaryKind::Dirichlet) {
+        result.endpoint = p;
+        result.exit = CoEdgeExitKind::Dirichlet;
+        return result;
+      }
+      if (i == 0u) {
+        result.endpoint = p;
+        result.exit = CoEdgeExitKind::None;
+        result.started_in_obstacle = true;
+        return result;
+      }
+      // Still within eps of a zero-Neumann obstacle: reflect outward into water.
+      const float push = cfg.eps * 2.f - q.distance;
+      p = {p[0] + q.gradient[0] * push, p[1] + q.gradient[1] * push};
+      continue;
     }
 
     const float tile_dist =
@@ -266,6 +291,7 @@ CoEdgeWalkResult walk_from_co_edge(const SceneSdf& scene, const TileGrid& grid,
                            std::clamp(p[1], 0.f, scene.tank_size[1])};
         result.exit = hit->exit;
         result.dest_slot = hit->dest_slot;
+        result.dest_histogram_slot = hit->dest_histogram_slot;
         return result;
       }
       result.endpoint = p;
@@ -312,6 +338,7 @@ CoEdgeWalkResult walk_from_co_edge(const SceneSdf& scene, const TileGrid& grid,
                          std::clamp(to[1], 0.f, scene.tank_size[1])};
       result.exit = hit->exit;
       result.dest_slot = hit->dest_slot;
+      result.dest_histogram_slot = hit->dest_histogram_slot;
       return result;
     }
 
@@ -328,6 +355,301 @@ CoEdgeWalkResult walk_from_co_edge(const SceneSdf& scene, const TileGrid& grid,
                                    uint32_t& seed) {
   return walk_from_co_edge(scene, grid, edge, source_tile_for_co_edge(grid, edge),
                            cfg, seed);
+}
+
+EmptyTileOperator estimate_empty_tile_operator(std::array<float, 2> tile_size,
+                                               const WalkConfig& cfg,
+                                               uint32_t walks_per_bucket,
+                                               uint32_t seed0) {
+  EmptyTileOperator op;
+  op.tile_size = tile_size;
+  op.q.fill(Complex32::zero());
+  if (walks_per_bucket == 0u || tile_size[0] <= 0.f || tile_size[1] <= 0.f) {
+    return op;
+  }
+
+  const float dx = tile_size[0];
+  const float dy = tile_size[1];
+  const Tile tile{TileId{0}, {0.f, 0.f}, {dx, dy}, false};
+  uint64_t total_steps = 0;
+
+  for (uint32_t from_idx = 0; from_idx < kTileSideCount; ++from_idx) {
+    const uint32_t kind_idx = (from_idx >= 2u) ? 1u : 0u;
+    const uint32_t start_edge = from_idx & 1u;
+    const TileSide from_side = static_cast<TileSide>(from_idx);
+    std::array<float, 4> row_acc{0.f, 0.f, 0.f, 0.f};
+    uint32_t completed_walks = 0;
+
+    for (uint32_t w = 0; w < walks_per_bucket; ++w) {
+      uint32_t seed = co_edge_walk_seed(seed0, from_idx, w);
+      const float t = unit_random(seed);
+      std::array<float, 2> p{};
+      switch (from_side) {
+        case TileSide::Left:
+          p = {2.f * cfg.eps, t * dy};
+          break;
+        case TileSide::Right:
+          p = {dx - 2.f * cfg.eps, t * dy};
+          break;
+        case TileSide::Bottom:
+          p = {t * dx, 2.f * cfg.eps};
+          break;
+        case TileSide::Top:
+          p = {t * dx, dy - 2.f * cfg.eps};
+          break;
+      }
+
+      bool drop_start_edge = true;
+      float total_weight = 1.f;
+      uint32_t steps_taken = 0;
+
+      for (uint32_t i = 0; i < cfg.max_steps; ++i) {
+        if (i > 0u && drop_start_edge) {
+          if (start_edge_distance(p, tile, kind_idx, start_edge) > 2.5f * cfg.eps) {
+            drop_start_edge = false;
+          }
+        }
+
+        const std::array<float, 4> side_dist{
+            p[0],
+            dx - p[0],
+            p[1],
+            dy - p[1],
+        };
+        uint32_t best_side = 4u;
+        float best_dist = std::numeric_limits<float>::infinity();
+        for (uint32_t side = 0; side < kTileSideCount; ++side) {
+          if (drop_start_edge && side == from_idx) continue;
+          if (side_dist[side] < best_dist) {
+            best_dist = side_dist[side];
+            best_side = side;
+          }
+        }
+
+        if (best_side < kTileSideCount && best_dist <= cfg.eps) {
+          row_acc[best_side] += total_weight;
+          ++completed_walks;
+          break;
+        }
+
+        const float radius = std::min(best_dist, cfg.radius_cap);
+        const auto weight = step_weight(cfg, radius);
+        if (!weight) break;
+
+        const auto dir =
+            sample_co_edge_direction(seed, kind_idx, start_edge, drop_start_edge);
+        p = {p[0] + dir[0] * radius, p[1] + dir[1] * radius};
+        total_weight *= *weight;
+        steps_taken = i + 1u;
+
+        const std::array<float, 4> to_dist{
+            p[0],
+            dx - p[0],
+            p[1],
+            dy - p[1],
+        };
+        uint32_t hit_side = 4u;
+        float hit_dist = std::numeric_limits<float>::infinity();
+        for (uint32_t side = 0; side < kTileSideCount; ++side) {
+          if (drop_start_edge && side == from_idx) continue;
+          if (to_dist[side] < hit_dist) {
+            hit_dist = to_dist[side];
+            hit_side = side;
+          }
+        }
+        if (hit_side < kTileSideCount && hit_dist <= cfg.eps) {
+          row_acc[hit_side] += total_weight;
+          ++completed_walks;
+          break;
+        }
+      }
+      total_steps += steps_taken;
+    }
+
+    if (completed_walks > 0u) {
+      const float inv = 1.f / static_cast<float>(completed_walks);
+      for (uint32_t to_idx = 0; to_idx < kTileSideCount; ++to_idx) {
+        op.at(from_side, static_cast<TileSide>(to_idx)).re = row_acc[to_idx] * inv;
+      }
+    }
+  }
+
+  // Enforce exact reflection symmetry of the empty rectangle [0, dx] x [0, dy]
+  // (Left<->Right and Bottom<->Top) to eliminate Monte Carlo drift across tile chains.
+  const Complex32 lr_self = (op.at(TileSide::Left, TileSide::Left) +
+                             op.at(TileSide::Right, TileSide::Right)) *
+                            0.5f;
+  const Complex32 lr_opp = (op.at(TileSide::Left, TileSide::Right) +
+                            op.at(TileSide::Right, TileSide::Left)) *
+                           0.5f;
+  const Complex32 lr_adj =
+      (op.at(TileSide::Left, TileSide::Bottom) + op.at(TileSide::Left, TileSide::Top) +
+       op.at(TileSide::Right, TileSide::Bottom) + op.at(TileSide::Right, TileSide::Top)) *
+      0.25f;
+  const Complex32 bt_self = (op.at(TileSide::Bottom, TileSide::Bottom) +
+                             op.at(TileSide::Top, TileSide::Top)) *
+                            0.5f;
+  const Complex32 bt_opp = (op.at(TileSide::Bottom, TileSide::Top) +
+                            op.at(TileSide::Top, TileSide::Bottom)) *
+                           0.5f;
+  const Complex32 bt_adj =
+      (op.at(TileSide::Bottom, TileSide::Left) + op.at(TileSide::Bottom, TileSide::Right) +
+       op.at(TileSide::Top, TileSide::Left) + op.at(TileSide::Top, TileSide::Right)) *
+      0.25f;
+
+  op.at(TileSide::Left, TileSide::Left) = lr_self;
+  op.at(TileSide::Right, TileSide::Right) = lr_self;
+  op.at(TileSide::Left, TileSide::Right) = lr_opp;
+  op.at(TileSide::Right, TileSide::Left) = lr_opp;
+  op.at(TileSide::Left, TileSide::Bottom) = lr_adj;
+  op.at(TileSide::Left, TileSide::Top) = lr_adj;
+  op.at(TileSide::Right, TileSide::Bottom) = lr_adj;
+  op.at(TileSide::Right, TileSide::Top) = lr_adj;
+
+  op.at(TileSide::Bottom, TileSide::Bottom) = bt_self;
+  op.at(TileSide::Top, TileSide::Top) = bt_self;
+  op.at(TileSide::Bottom, TileSide::Top) = bt_opp;
+  op.at(TileSide::Top, TileSide::Bottom) = bt_opp;
+  op.at(TileSide::Bottom, TileSide::Left) = bt_adj;
+  op.at(TileSide::Bottom, TileSide::Right) = bt_adj;
+  op.at(TileSide::Top, TileSide::Left) = bt_adj;
+  op.at(TileSide::Top, TileSide::Right) = bt_adj;
+
+  op.mean_steps = static_cast<float>(total_steps) /
+                  static_cast<float>(static_cast<uint64_t>(kTileSideCount) * walks_per_bucket);
+  return op;
+}
+
+void stamp_empty_operator(PassAHistogram& hist, const TileGrid& grid,
+                          const EmptyTileOperator& op, float alpha) {
+  const uint32_t n = grid.interface_slots;
+  if (n == 0u) return;
+  if (hist.slot_count != n || hist.q.size() != static_cast<std::size_t>(n) * n ||
+      hist.b.size() != n) {
+    hist.slot_count = n;
+    hist.q.assign(static_cast<std::size_t>(n) * n, Complex32::zero());
+    hist.b.assign(n, Complex32::zero());
+  }
+
+  for (const CoEdge& edge : grid.co_edges) {
+    if (edge.histogram_slot.has_value()) continue;
+    const uint32_t row = edge.interface_slot;
+    for (uint32_t t = 0; t < n; ++t) hist.q_at(row, t) = Complex32::zero();
+    hist.b[row] = Complex32::zero();
+
+    const bool is_horiz = co_edge_is_horizontal(edge);
+    const TileSide side_lo = is_horiz ? TileSide::Top : TileSide::Right;
+    const TileSide side_hi = is_horiz ? TileSide::Bottom : TileSide::Left;
+
+    stamp_tile_side_from_empty_op(hist, grid, row, edge.left_or_bottom, side_lo, op, 0.5f,
+                                   alpha);
+    stamp_tile_side_from_empty_op(hist, grid, row, edge.right_or_top, side_hi, op, 0.5f,
+                                   alpha);
+  }
+}
+
+PassAHistogram build_pass_a_interface_histogram(
+    const SceneSdf& scene, const TileGrid& grid, const WalkConfig& cfg,
+    uint32_t walks_per_bucket, uint32_t seed0,
+    const EmptyTileOperator* cached_empty_op, float* out_mean_steps) {
+  PassAHistogram hist;
+  const uint32_t n = grid.interface_slots;
+  hist.slot_count = n;
+  hist.q.assign(static_cast<std::size_t>(n) * n, Complex32::zero());
+  hist.b.assign(n, Complex32::zero());
+  if (out_mean_steps) *out_mean_steps = 0.f;
+  if (n == 0u || walks_per_bucket == 0u) return hist;
+
+  const EmptyTileOperator local_empty =
+      cached_empty_op
+          ? *cached_empty_op
+          : estimate_empty_tile_operator(empty_operator_tile_size(grid), cfg,
+                                         walks_per_bucket, seed0 + 900000u);
+  stamp_empty_operator(hist, grid, local_empty, cfg.alpha);
+
+  uint64_t total_steps = 0;
+  uint64_t total_walks = 0;
+
+  for (const CoEdge& edge : grid.co_edges) {
+    if (!edge.histogram_slot.has_value()) continue;
+    const uint32_t row = edge.interface_slot;
+    const uint32_t h_slot = *edge.histogram_slot;
+    const bool is_horiz = co_edge_is_horizontal(edge);
+    const std::array<TileId, 2> side_tiles{edge.left_or_bottom, edge.right_or_top};
+    const std::array<TileSide, 2> local_sides{
+        is_horiz ? TileSide::Top : TileSide::Right,
+        is_horiz ? TileSide::Bottom : TileSide::Left,
+    };
+
+    std::array<std::vector<Complex32>, 2> side_q;
+    std::array<Complex32, 2> side_b{Complex32::zero(), Complex32::zero()};
+    std::array<bool, 2> side_valid{false, false};
+    std::array<bool, 2> side_is_empty{false, false};
+
+    for (uint32_t s_idx = 0; s_idx < 2u; ++s_idx) {
+      const TileId tid = side_tiles[s_idx];
+      if (!grid.tiles[tid.value].touches_obstacle) {
+        side_is_empty[s_idx] = true;
+        side_valid[s_idx] = true;
+        continue;
+      }
+
+      side_q[s_idx].assign(n, Complex32::zero());
+      uint32_t completed_walks = 0;
+      for (uint32_t w = 0; w < walks_per_bucket; ++w) {
+        uint32_t walk_seed =
+            co_edge_walk_seed(seed0 + s_idx * 100000u, h_slot, w);
+        const CoEdgeWalkResult res =
+            walk_from_co_edge(scene, grid, edge, tid, cfg, walk_seed);
+        total_steps += res.steps_taken;
+        ++total_walks;
+        if (res.started_in_obstacle) continue;
+
+        if (res.exit == CoEdgeExitKind::CoEdge && res.dest_slot.has_value()) {
+          side_q[s_idx][*res.dest_slot].re += res.total_weight;
+          ++completed_walks;
+        } else if (res.exit == CoEdgeExitKind::Dirichlet) {
+          const float u_b = dirichlet_on_boundary(
+              res.endpoint[0], res.endpoint[1], scene.tank_size[0], cfg.alpha);
+          side_b[s_idx].re += res.total_weight * u_b;
+          ++completed_walks;
+        }
+      }
+      if (completed_walks > 0u) {
+        const float inv = 1.f / static_cast<float>(completed_walks);
+        for (uint32_t t = 0; t < n; ++t) side_q[s_idx][t] = side_q[s_idx][t] * inv;
+        side_b[s_idx] = side_b[s_idx] * inv;
+        side_valid[s_idx] = true;
+      }
+    }
+
+    const uint32_t valid_count =
+        (side_valid[0] ? 1u : 0u) + (side_valid[1] ? 1u : 0u);
+    if (valid_count == 0u) continue;
+    const float side_weight = 1.f / static_cast<float>(valid_count);
+
+    for (uint32_t s_idx = 0; s_idx < 2u; ++s_idx) {
+      if (!side_valid[s_idx]) continue;
+      if (side_is_empty[s_idx]) {
+        stamp_tile_side_from_empty_op(hist, grid, row, side_tiles[s_idx],
+                                       local_sides[s_idx], local_empty, side_weight,
+                                       cfg.alpha);
+      } else {
+        for (uint32_t t = 0; t < n; ++t) {
+          hist.q_at(row, t) = hist.q_at(row, t) + side_q[s_idx][t] * side_weight;
+        }
+        hist.b[row] = hist.b[row] + side_b[s_idx] * side_weight;
+      }
+    }
+  }
+
+  if (out_mean_steps) {
+    *out_mean_steps =
+        total_walks > 0u
+            ? static_cast<float>(total_steps) / static_cast<float>(total_walks)
+            : local_empty.mean_steps;
+  }
+  return hist;
 }
 
 PassAHistogram build_pass_a_histogram(const SceneSdf& scene, const TileGrid& grid,
@@ -353,14 +675,13 @@ PassAHistogram build_pass_a_histogram(const SceneSdf& scene, const TileGrid& gri
       const CoEdgeWalkResult res =
           walk_from_co_edge(scene, grid, edge, source_tile, cfg, walk_seed);
 
-      if (res.exit == CoEdgeExitKind::CoEdge && res.dest_slot.has_value()) {
-        hist.q_at(s, *res.dest_slot).re += res.total_weight * inv_walks;
+      if (res.exit == CoEdgeExitKind::CoEdge && res.dest_histogram_slot.has_value()) {
+        hist.q_at(s, *res.dest_histogram_slot).re += res.total_weight * inv_walks;
       } else if (res.exit == CoEdgeExitKind::Dirichlet) {
         const float u_b = dirichlet_on_boundary(
-            res.endpoint[0], res.endpoint[1], scene.tank_size[0]);
+            res.endpoint[0], res.endpoint[1], scene.tank_size[0], cfg.alpha);
         hist.b[s].re += res.total_weight * u_b * inv_walks;
       }
-      // CoEdgeExitKind::None (including empty tile edge exits) adds nothing.
     }
   }
 
@@ -369,7 +690,7 @@ PassAHistogram build_pass_a_histogram(const SceneSdf& scene, const TileGrid& gri
 
 WosEstimate estimate_wos_at_point(const SceneSdf& scene, std::array<float, 2> p,
                                   const WalkConfig& cfg, uint32_t walks,
-                                  uint32_t& seed) {
+                                  uint32_t& seed, uint64_t* out_total_steps) {
   WosEstimate est;
   if (walks == 0) return est;
 
@@ -382,10 +703,11 @@ WosEstimate estimate_wos_at_point(const SceneSdf& scene, std::array<float, 2> p,
 
   for (uint32_t w = 0; w < walks; ++w) {
     const auto walk = walk_until_boundary(scene, p, cfg, seed);
+    if (out_total_steps) *out_total_steps += walk.steps.size();
     if (walk.terminated_on == BoundaryKind::Dirichlet ||
         scene.tank_wall_distance(walk.endpoint) <= cfg.eps * 2.f) {
-      const float u_b =
-          dirichlet_on_boundary(walk.endpoint[0], walk.endpoint[1], scene.tank_size[0]);
+      const float u_b = dirichlet_on_boundary(
+          walk.endpoint[0], walk.endpoint[1], scene.tank_size[0], cfg.alpha);
       acc += walk.total_weight * u_b;
       valid_walks++;
     }
@@ -402,21 +724,34 @@ std::vector<Complex32> estimate_wos_field(const SceneSdf& scene,
                                          std::size_t nx, std::size_t ny,
                                          const WalkConfig& cfg,
                                          uint32_t walks_per_point,
-                                         uint32_t seed) {
+                                         uint32_t seed,
+                                         float* out_mean_steps) {
   std::vector<Complex32> field;
   field.reserve(nx * ny);
   const float w = scene.tank_size[0];
   const float h = scene.tank_size[1];
   const float hx = w / static_cast<float>(nx);
   const float hy = h / static_cast<float>(ny);
+  uint64_t total_steps = 0;
+  uint64_t total_walks = 0;
 
   for (std::size_t j = 0; j < ny; ++j) {
     const float y = (static_cast<float>(j) + 0.5f) * hy;
     for (std::size_t i = 0; i < nx; ++i) {
       const float x = (static_cast<float>(i) + 0.5f) * hx;
-      const auto est = estimate_wos_at_point(scene, {x, y}, cfg, walks_per_point, seed);
+      if (scene.obstacle_distance({x, y}) > 0.f) {
+        total_walks += walks_per_point;
+      }
+      const auto est =
+          estimate_wos_at_point(scene, {x, y}, cfg, walks_per_point, seed, &total_steps);
       field.push_back(est.value);
     }
+  }
+  if (out_mean_steps) {
+    *out_mean_steps =
+        total_walks > 0u
+            ? static_cast<float>(total_steps) / static_cast<float>(total_walks)
+            : 0.f;
   }
   return field;
 }

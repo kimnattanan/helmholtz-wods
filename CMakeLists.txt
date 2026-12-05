@@ -88,9 +88,12 @@ target_link_libraries(pass-b-check PRIVATE hwods_core)
 add_executable(hybrid-check scripts/hybrid_check.cpp)
 target_link_libraries(hybrid-check PRIVATE hwods_gpu hwods_core)
 
+add_executable(ablation-check scripts/ablation_check.cpp)
+target_link_libraries(ablation-check PRIVATE hwods_core)
+
 add_executable(hwods_tests tests/algo_tests.cpp)
 target_link_libraries(hwods_tests PRIVATE hwods_core)
 enable_testing()
 add_test(NAME algo_tests COMMAND hwods_tests)
 
-install(TARGETS helmholtz-wods laplace-check helmholtz-check pass-a-check pass-b-check hybrid-check RUNTIME DESTINATION bin)
+install(TARGETS helmholtz-wods laplace-check helmholtz-check pass-a-check pass-b-check hybrid-check ablation-check RUNTIME DESTINATION bin)

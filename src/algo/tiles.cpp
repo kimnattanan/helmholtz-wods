@@ -108,4 +108,57 @@ std::optional<TileId> TileGrid::tile_index(std::array<float, 2> p) const {
   return TileId{j * nx + i};
 }
 
+std::optional<uint32_t> tile_side_co_edge(const TileGrid& grid, TileId tile_id, TileSide side) {
+  if (tile_id.value >= grid.tiles.size() || grid.nx == 0 || grid.ny == 0) {
+    return std::nullopt;
+  }
+  const uint32_t ti = tile_id.value % grid.nx;
+  const uint32_t tj = tile_id.value / grid.nx;
+  const uint32_t vert_count = grid.ny * (grid.nx - 1u);
+
+  switch (side) {
+    case TileSide::Left:
+      if (ti == 0u) return std::nullopt;
+      return tj * (grid.nx - 1u) + (ti - 1u);
+    case TileSide::Right:
+      if (ti + 1u >= grid.nx) return std::nullopt;
+      return tj * (grid.nx - 1u) + ti;
+    case TileSide::Bottom:
+      if (tj == 0u) return std::nullopt;
+      return vert_count + (tj - 1u) * grid.nx + ti;
+    case TileSide::Top:
+      if (tj + 1u >= grid.ny) return std::nullopt;
+      return vert_count + tj * grid.nx + ti;
+  }
+  return std::nullopt;
+}
+
+std::vector<uint32_t> dirty_histogram_slots(const TileGrid& grid_before,
+                                            const TileGrid& grid_after,
+                                            const Aabb2& moved_aabb) {
+  std::vector<uint32_t> dirty;
+  if (grid_before.nx != grid_after.nx || grid_before.ny != grid_after.ny ||
+      grid_before.co_edges.size() != grid_after.co_edges.size()) {
+    for (const CoEdge& e : grid_after.co_edges) {
+      if (e.histogram_slot.has_value()) dirty.push_back(*e.histogram_slot);
+    }
+    return dirty;
+  }
+
+  for (std::size_t i = 0; i < grid_after.co_edges.size(); ++i) {
+    const CoEdge& after = grid_after.co_edges[i];
+    if (!after.histogram_slot.has_value()) continue;
+    const CoEdge& before = grid_before.co_edges[i];
+    const bool flipped = (before.touches_obstacle != after.touches_obstacle);
+    const Tile& t0 = grid_after.tiles[after.left_or_bottom.value];
+    const Tile& t1 = grid_after.tiles[after.right_or_top.value];
+    const bool touches_moved =
+        moved_aabb.overlaps(t0.min, t0.max) || moved_aabb.overlaps(t1.min, t1.max);
+    if (flipped || touches_moved) {
+      dirty.push_back(*after.histogram_slot);
+    }
+  }
+  return dirty;
+}
+
 }  // namespace hwods

@@ -73,12 +73,13 @@ void solve_dense(std::vector<double>& a, std::size_t n, std::vector<double>& re,
 }  // namespace
 
 FdmGrid FdmGrid::zeros(std::size_t nx, std::size_t ny, std::array<float, 2> tank_size,
-                       float k) {
+                       float k, float alpha) {
   FdmGrid g;
   g.nx = nx;
   g.ny = ny;
   g.tank_size = tank_size;
   g.k = k;
+  g.alpha = alpha;
   g.values.assign(nx * ny, Complex32::zero());
   return g;
 }
@@ -142,7 +143,7 @@ void solve_helmholtz_fdm(FdmGrid& grid, const SceneSdf* scene) {
     // Left (-x). Obstacle face: zero flux, no coefficient.
     if (i == 0) {
       diag += 2.0 * inv_hx2;
-      re[row] += 2.0 * dirichlet_on_boundary(0.f, y, w) * inv_hx2;
+      re[row] += 2.0 * dirichlet_on_boundary(0.f, y, w, grid.alpha) * inv_hx2;
     } else if (!is_obstacle(x - hx, y)) {
       couple_fluid(i - 1, j, inv_hx2);
     }
@@ -150,7 +151,7 @@ void solve_helmholtz_fdm(FdmGrid& grid, const SceneSdf* scene) {
     // Right (+x)
     if (i + 1 == nx) {
       diag += 2.0 * inv_hx2;
-      re[row] += 2.0 * dirichlet_on_boundary(w, y, w) * inv_hx2;
+      re[row] += 2.0 * dirichlet_on_boundary(w, y, w, grid.alpha) * inv_hx2;
     } else if (!is_obstacle(x + hx, y)) {
       couple_fluid(i + 1, j, inv_hx2);
     }
@@ -158,7 +159,7 @@ void solve_helmholtz_fdm(FdmGrid& grid, const SceneSdf* scene) {
     // Bottom (-y)
     if (j == 0) {
       diag += 2.0 * inv_hy2;
-      re[row] += 2.0 * dirichlet_on_boundary(x, 0.f, w) * inv_hy2;
+      re[row] += 2.0 * dirichlet_on_boundary(x, 0.f, w, grid.alpha) * inv_hy2;
     } else if (!is_obstacle(x, y - hy)) {
       couple_fluid(i, j - 1, inv_hy2);
     }
@@ -166,7 +167,7 @@ void solve_helmholtz_fdm(FdmGrid& grid, const SceneSdf* scene) {
     // Top (+y)
     if (j + 1 == ny) {
       diag += 2.0 * inv_hy2;
-      re[row] += 2.0 * dirichlet_on_boundary(x, h, w) * inv_hy2;
+      re[row] += 2.0 * dirichlet_on_boundary(x, h, w, grid.alpha) * inv_hy2;
     } else if (!is_obstacle(x, y + hy)) {
       couple_fluid(i, j + 1, inv_hy2);
     }
