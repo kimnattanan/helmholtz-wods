@@ -31,16 +31,23 @@ int main(int argc, char** argv) {
         const std::string scene = need("--scene");
         if (scene == "circle-box") config.circle_box = true;
         else if (scene != "example") throw std::runtime_error("unknown scene " + scene);
+      } else if (arg == "--tiles") {
+        config.tiles = static_cast<uint32_t>(std::stoul(need("--tiles")));
+        if (config.tiles < 1) throw std::runtime_error("--tiles must be >= 1");
+      } else if (arg == "--demo") {
+        config.demo = true;
       } else if (arg == "--help") {
         std::cout << "Usage: helmholtz-wods [--pass-a] [--res 1080] [--walks-c 4] "
-                     "[--frames N] [--scene example|circle-box]\n";
+                     "[--frames N] [--scene example|circle-box] [--tiles 4] [--demo]\n";
         return 0;
       } else {
         throw std::runtime_error("unknown argument " + arg);
       }
     }
-    std::cout << "Window: shared empty operator, Pass D phase. "
-                 "[ ] Dirichlet, WASD moves the box, R resets.\n";
+    std::cout << "Window: shared empty operator, Pass D phase. tiles "
+              << config.tiles << "x" << config.tiles << ", demo "
+              << (config.demo ? "1" : "0")
+              << ". [ ] Dirichlet, WASD moves the box, R resets.\n";
     hwods::VulkanFillApp app(config);
     app.run();
   } catch (const std::exception& ex) {

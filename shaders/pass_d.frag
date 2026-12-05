@@ -1,6 +1,8 @@
 #version 450
 //! Pass D stub: height = Re(u * e^{-iωt}); vsync off at present time.
 
+#define PI 3.14159265359
+
 layout(location = 0) out vec4 out_color;
 
 layout(binding = 0, rg32f) uniform readonly image2D field_image;
@@ -13,6 +15,7 @@ layout(push_constant) uniform Push {
     vec2 resolution;
     float phase;
     float plot_count;
+    uint demo;
 } pc;
 
 void main() {
@@ -22,16 +25,25 @@ void main() {
     vec2 u = imageLoad(field_image, pix).rg;
 
     float phase = pc.phase;
-    // float phase = pc.phase - uv.x * 2.0 * 2.0 * 3.14159265358979323846;
+
+    if (pc.demo != 0u) {
+        phase *= 2.0;
+        phase -= uv.x * 0.5 * 2.0 * PI; // moving phase
+    }
+
     float c = cos(phase);
     float s = sin(phase);
-    
     float height = u.x * c + u.y * s; // Re(u * e^{-iφ}) with φ=phase
     float shade = height * 0.5 + 0.5;
     int n = int(pc.plot_count + 0.5);
     if (n <= 0 || gl_FragCoord.y >= 80.0) {
         out_color = vec4(vec3(shade), 1.0);
-        // out_color = vec4(mix(vec3(13.0, 63.0, 74.0)/255.0, vec3(255, 255, 255)/255.0, shade), 1.0);
+        
+        if (pc.demo != 0u) {
+            float bottom = length(u) * (-2.0);
+            out_color = vec4(mix(vec3(240, 200, 130)/255.0, vec3(69.0, 123.0, 130.0)/255.0, clamp(height - bottom, 0.0, 1.0)), 1.0);
+        }
+        
         return;
     }
 

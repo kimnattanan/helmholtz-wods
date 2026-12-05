@@ -38,9 +38,11 @@ struct PassDPush {
   float resolution[2];
   float phase;
   float pad;
+  uint32_t demo;
 };
 
-static_assert(sizeof(PassDPush) == 16, "Pass D push constant must be 16 bytes");
+static_assert(sizeof(PassDPush) == 20, "Pass D push constant must be 20 bytes");
+static_assert(offsetof(PassDPush, demo) == 16, "Pass D demo follows plot_count");
 
 VKAPI_ATTR VkBool32 VKAPI_CALL ignore_messenger(VkDebugUtilsMessageSeverityFlagBitsEXT,
                                                 VkDebugUtilsMessageTypeFlagsEXT,
@@ -750,8 +752,9 @@ struct VulkanFillApp::Impl {
   }
 
   void rebuild_grid() {
+    const uint32_t n = std::max(config.tiles, 1u);
     pass_grid = TileGrid::build(
-        pass_scene.tank_size, 4, 4,
+        pass_scene.tank_size, n, n,
         [this](std::array<float, 2> min, std::array<float, 2> max) {
           return obstacle_touches(min, max);
         });
@@ -2285,6 +2288,7 @@ struct VulkanFillApp::Impl {
     push.resolution[1] = static_cast<float>(extent.height);
     push.phase = std::chrono::duration<float>(elapsed).count();
     push.pad = static_cast<float>(error_plot_count);
+    push.demo = config.demo ? 1u : 0u;
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass_d_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass_d_pipeline_layout, 0, 1,

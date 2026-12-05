@@ -148,7 +148,7 @@ SceneSdf make_example_scene(float width, float height) {
   obstacles.back().op_with_next = SdfOp::Union;
   obstacles.push_back(SdfNode::box_centered({0.8f, 0.72f}, {0.1f, 0.07f}));
   obstacles.back().op_with_next = SdfOp::Union;
-  obstacles.push_back(SdfNode::rounded_box_centered({0.7f, 0.12f}, {0.08f, 0.05}, 0.03f));
+  obstacles.push_back(SdfNode::rounded_box_centered({0.7f, 0.12f}, {0.08f, 0.05f}, 0.03f));
   obstacles.back().op_with_next = SdfOp::Union;
 
   return SceneSdf{

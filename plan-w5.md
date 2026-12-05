@@ -13,10 +13,10 @@ Final week from the proposal and `LLM_CONTEXT.md`. Week 4 shipped the hybrid sol
 
 **Owners**
 
-| Person | Core |
-|---|---|
-| รวินท์ โกศล | README, `--validate`, tag `v1.0`, video, demo machine |
-| ณัฐนันท์ จึงธนศิริกูล | Number freeze, report, GitHub Pages, ablation and RMSE answers |
+| Person                | Core                                                           |
+| --------------------- | -------------------------------------------------------------- |
+| ณัฐนันท์ จึงธนศิริกูล | README, `--validate`, tag `v1.0`, video, demo machine          |
+| รวินท์ โกศล           | Number freeze, report, GitHub Pages, ablation and RMSE answers |
 
 Both rehearse the demo and fill the peer evaluation.
 

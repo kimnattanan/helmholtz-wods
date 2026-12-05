@@ -14,6 +14,10 @@ struct VulkanFillConfig {
   uint32_t walks_per_pixel = 16;
   /// Stop after this many presented frames. 0 runs until the window closes.
   uint32_t max_frames = 0;
+  /// Tile grid is tiles × tiles. Both axes share this one value.
+  uint32_t tiles = 4;
+  /// Pass D demo shading. 1 enables the moving phase and the color mix.
+  bool demo = false;
   bool circle_box = false;
 };
 
