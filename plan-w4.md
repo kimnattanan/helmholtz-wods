@@ -69,9 +69,10 @@ Pass A Monte Carlo cost follows `histogram_slot` count (obstacles) plus **four**
 
 Stamp into the global system on CPU:
 
-- Empty source co-edge `e` on tile `T`: local side `s` of `T` maps to `e`. For each dest side `t` of `T`:
-  - dest is a co-edge → add `Q_empty[s, t]` to `Q[interface(e), interface(dest)]`
-  - dest is a tank wall → add `Q_empty[s, t] * g(midpoint of that wall segment)` to `b[interface(e)]`
+- Empty source co-edge `e`: average the two adjacent tiles, each at half weight. On a tile `T`, local side `s` maps to `e`. For each dest side `t` of `T`:
+  - dest is a co-edge → add `½ Q_empty[s, t]` to `Q[interface(e), interface(dest)]`
+  - dest is a tank wall → add `½ Q_empty[s, t] * g(midpoint of that wall segment)` to `b[interface(e)]`
+- One tile alone only meets the right and top walls, so `u = 1 − x` solves low. The average is what passes the empty-tank gate.
 - Obstacle source rows come from Pass A as today, except an exit through `SharedEmpty` is a **CoEdge** hit whose `dest_slot` is that edge’s `interface_slot`. No more `None` on empty edges.
 
 **Pass B.** CPU only. Assemble dense `(I − Q)` over **all** `interface_slot`s and solve. Upload `u` as the existing `InterfaceValues` SSBO (`vec2`, length `N`). Dirichlet change with the same `Q`: `b ← (α_new / α_old) * b` because `g` is linear in `α`, then solve again. Do not re-run Pass A.
@@ -171,11 +172,13 @@ Milliseconds (write the measured values; leave blank until the run):
 
 | Pass | How | Before (W3, 720², 1 walk/px) | After (example scene, 1080p, 4 walks/px) | After (example scene, 720², 1 walk/px) |
 |---|---|---|---|---|
-| A unique | timestamp, else fence | 0.435 |  |  |
-| A empty | timestamp, else fence | — |  |  |
-| B | fence around the CPU solve | 0.007 |  |  |
-| C | timestamp, else fence | 39.517 |  |  |
-| D | timestamp, else fence | 0.144 |  |  |
+| A unique | timestamp, else fence | 0.435 | 0.174 | 1.303 |
+| A empty | timestamp, else fence | — | 0.036 | 0.131 |
+| B | fence around the CPU solve | 0.007 | 0.009 | 0.011 |
+| C | timestamp, else fence | 39.517 | 98.786 | 21.578 |
+| D | timestamp, else fence | 0.144 | 0.498 | 0.385 |
+
+1080 pass C is a 1080² field, 4 walks/pixel. Pass D in that column presents the 1080×840 window the display clamped. The 720 column is a 720² field, 1 walk/pixel. Same machine, final binary, one run each.
 
 Ablation RMSE (write measured values; leave blank until `ablation-check`):
 

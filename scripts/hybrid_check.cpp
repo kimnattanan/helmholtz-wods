@@ -147,16 +147,16 @@ int main(int argc, char** argv) {
             << " passC_walks=" << pass_c_walks
             << " seed=" << seed << "\n\n";
 
-  // 1. Optional GPU vs CPU compact Pass A check (keeps week-3 circle-box regression gate active
-  //    while shaders/pass_a.comp uses compact S_obs bins)
+  // 1. GPU vs CPU unique Pass A. The shader writes N×(N+1) bins at interface_slot.
+  //    Empty rows stay zero; Q_empty is stamped only by the CPU full solve below.
   bool gate_failed = false;
   float hist_rmse = -1.f;
   bool gpu_ran = false;
 
   if (!cpu_only) {
     try {
-      const hwods::PassAHistogram cpu_compact =
-          hwods::build_pass_a_histogram(scene, grid, cfg, pass_a_walks, seed);
+      const hwods::PassAHistogram cpu_unique =
+          hwods::build_pass_a_unique_interface_histogram(scene, grid, cfg, pass_a_walks, seed);
 
       hwods::PassAParams a_params;
       a_params.tank_size = tank;
@@ -172,15 +172,16 @@ int main(int argc, char** argv) {
       a_params.interface_count = grid.interface_slots;
       a_params.alpha = cfg.alpha;
 
-      const uint32_t bin_count = a_params.slot_count * (a_params.slot_count + 1u);
+      const uint32_t bin_count =
+          a_params.interface_count * (a_params.interface_count + 1u);
       hwods::VulkanPassA pass_a;
       const std::vector<hwods::PassABin> bins_raw =
           pass_a.dispatch(a_params, scene.obstacles, grid, bin_count);
       const hwods::PassAHistogram gpu_hist =
-          hwods::unpack_pass_a_fixed_bins(bins_raw, a_params.slot_count, pass_a_walks);
+          hwods::unpack_pass_a_fixed_bins(bins_raw, a_params.interface_count, pass_a_walks);
 
       hist_rmse =
-          hwods::relative_rmse_complex(flatten_histogram(gpu_hist), flatten_histogram(cpu_compact));
+          hwods::relative_rmse_complex(flatten_histogram(gpu_hist), flatten_histogram(cpu_unique));
       gpu_ran = true;
       if (hist_rmse > kGateRmse) gate_failed = true;
     } catch (const std::exception& e) {

@@ -5,18 +5,45 @@ layout(location = 0) out vec4 out_color;
 
 layout(binding = 0, rg32f) uniform readonly image2D field_image;
 
+layout(std430, binding = 1) readonly buffer ErrorPlot {
+    vec4 rows[]; // walks, rmse_hybrid, rmse_wos, unused
+};
+
 layout(push_constant) uniform Push {
     vec2 resolution;
     float phase;
-    float _pad;
+    float plot_count;
 } pc;
 
 void main() {
-    ivec2 pix = ivec2(gl_FragCoord.xy);
+    ivec2 field_size = imageSize(field_image);
+    vec2 uv = gl_FragCoord.xy / pc.resolution;
+    ivec2 pix = ivec2(min(vec2(field_size) - vec2(1.0), floor(uv * vec2(field_size))));
     vec2 u = imageLoad(field_image, pix).rg;
     float c = cos(pc.phase);
     float s = sin(pc.phase);
     float height = u.x * c + u.y * s; // Re(u * e^{-iφ}) with φ=phase
     float shade = height * 0.5 + 0.5;
-    out_color = vec4(vec3(shade), 1.0);
+    int n = int(pc.plot_count + 0.5);
+    if (n <= 0 || gl_FragCoord.y >= 80.0) {
+        out_color = vec4(vec3(shade), 1.0);
+        return;
+    }
+
+    float max_rmse = 1e-6;
+    for (int i = 0; i < n; ++i) {
+        max_rmse = max(max_rmse, max(rows[i].y, rows[i].z));
+    }
+    float bucket_w = pc.resolution.x / float(n);
+    int bucket = clamp(int(gl_FragCoord.x / bucket_w), 0, n - 1);
+    float local = fract(gl_FragCoord.x / bucket_w);
+    float y_n = gl_FragCoord.y / 80.0;
+    float series = local < 0.5 ? rows[bucket].y : rows[bucket].z;
+    float bar = series / max_rmse;
+    vec3 bg = vec3(0.08, 0.09, 0.11);
+    vec3 hybrid_col = vec3(0.25, 0.55, 0.95);
+    vec3 wos_col = vec3(0.95, 0.55, 0.20);
+    vec3 col = bg;
+    if (y_n <= bar) col = local < 0.5 ? hybrid_col : wos_col;
+    out_color = vec4(col, 1.0);
 }

@@ -13,7 +13,7 @@ static_assert(sizeof(Complex32) == 8,
               "Complex32 must match GLSL std430 vec2 for Pass C InterfaceValues SSBO");
 
 struct PassBResult {
-  /// Solved complex interface values u[0..slot_count-1], indexed by histogram_slot.
+  /// Solved complex interface values u[0..slot_count-1], indexed by interface_slot.
   /// Layout matches `layout(std430, binding = 2) readonly buffer InterfaceValues { vec2 u_interface[]; };`.
   std::vector<Complex32> interface_values;
   /// True if (I - Q) u = b was non-singular and produced finite interface values.

@@ -138,6 +138,12 @@ PassAHistogram build_pass_a_histogram(const SceneSdf& scene, const TileGrid& gri
                                       const WalkConfig& cfg,
                                       uint32_t walks_per_bucket, uint32_t seed0);
 
+/// Unique obstacle rows only, indexed by `interface_slot`. Empty rows stay zero.
+/// Matches `shaders/pass_a.comp` option B (`N × (N+1)`, no `Q_empty` stamp).
+PassAHistogram build_pass_a_unique_interface_histogram(
+    const SceneSdf& scene, const TileGrid& grid, const WalkConfig& cfg,
+    uint32_t walks_per_bucket, uint32_t seed0);
+
 /// Multi-walk estimator at a single point `p`.
 WosEstimate estimate_wos_at_point(const SceneSdf& scene, std::array<float, 2> p,
                                   const WalkConfig& cfg, uint32_t walks,

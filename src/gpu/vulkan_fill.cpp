@@ -5,6 +5,7 @@
 #include "hwods/algo/pass_b.hpp"
 #include "hwods/algo/sdf.hpp"
 #include "hwods/algo/tiles.hpp"
+#include "hwods/algo/walk_on_stars.hpp"
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -15,10 +16,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <sstream>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace hwods {
@@ -86,7 +90,7 @@ struct PassCFrame {
   uint32_t slot_count;
   uint32_t interface_count;
   float alpha;
-  uint32_t pad0;
+  uint32_t skip_tiles;
   uint32_t pad1;
   uint32_t pad2;
 };
@@ -146,7 +150,7 @@ struct PassAFrame {
   uint32_t slot_count;
   uint32_t interface_count;
   float alpha;
-  uint32_t pad0;
+  uint32_t empty_mode;
   uint32_t pad1;
 };
 
@@ -188,7 +192,11 @@ PassCCoEdge pack_pass_c_coedge(const CoEdge& edge, const TileGrid& grid) {
   gpu.tile_max[0] = source.max[0];
   gpu.tile_max[1] = source.max[1];
   gpu.slot = edge.histogram_slot.value_or(0);
-  gpu.kind = edge.kind == CoEdgeKind::InteriorHorizontal ? 1u : 0u;
+  const bool horizontal =
+      edge.kind == CoEdgeKind::InteriorHorizontal ||
+      (edge.kind == CoEdgeKind::SharedEmpty &&
+       std::fabs(edge.a[1] - edge.b[1]) <= std::fabs(edge.a[0] - edge.b[0]));
+  gpu.kind = horizontal ? 1u : 0u;
   gpu.source_tile = source.id.value;
   gpu.interface_slot = edge.interface_slot;
   return gpu;
@@ -224,6 +232,7 @@ struct VulkanFillApp::Impl {
   VkSwapchainKHR swapchain = VK_NULL_HANDLE;
   VkFormat swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
   VkExtent2D extent{};
+  VkExtent2D field_extent{};
   std::vector<VkImage> swapchain_images;
   std::vector<VkImageView> swapchain_views;
 
@@ -247,7 +256,7 @@ struct VulkanFillApp::Impl {
   bool framebuffer_resized = false;
   GpuSubmitTimer timer;
 
-  // Host-visible InterfaceValues. One vec2 per histogram_slot: real, then imag.
+  // Host-visible InterfaceValues. One vec2 per interface_slot.
   VkBuffer interface_buffer = VK_NULL_HANDLE;
   VkDeviceMemory interface_memory = VK_NULL_HANDLE;
   void* interface_mapped = nullptr;
@@ -278,6 +287,9 @@ struct VulkanFillApp::Impl {
   uint32_t pass_edge_count = 1;
   uint32_t pass_tile_count = 1;
   bool pass_c_pending = true;
+  void* pass_c_frame_mapped = nullptr;
+  void* pass_c_nodes_mapped = nullptr;
+  void* pass_c_edges_mapped = nullptr;
 
   // Pass A on this device so the first presented frame can record it with Pass C and Pass D.
   VkBuffer pass_a_frame = VK_NULL_HANDLE;
@@ -291,11 +303,41 @@ struct VulkanFillApp::Impl {
   VkDescriptorPool pass_a_pool = VK_NULL_HANDLE;
   VkDescriptorSet pass_a_set = VK_NULL_HANDLE;
   uint32_t pass_a_query = 0;
+  uint32_t pass_a_empty_query = 0;
   uint32_t pass_a_groups = 1;
   uint32_t pass_a_slots = 0;
+  uint32_t pass_a_interface = 0;
   uint32_t pass_a_walks = 0;
   void* pass_a_histogram_mapped = nullptr;
-  bool pass_a_pending = true;
+  void* pass_a_frame_mapped = nullptr;
+  VkBuffer pass_a_dispatch = VK_NULL_HANDLE;
+  VkDeviceMemory pass_a_dispatch_memory = VK_NULL_HANDLE;
+  void* pass_a_dispatch_mapped = nullptr;
+  VkBuffer pass_a_empty_frame = VK_NULL_HANDLE;
+  VkDeviceMemory pass_a_empty_frame_memory = VK_NULL_HANDLE;
+  VkBuffer pass_a_empty_hist = VK_NULL_HANDLE;
+  VkDeviceMemory pass_a_empty_hist_memory = VK_NULL_HANDLE;
+  void* pass_a_empty_hist_mapped = nullptr;
+  VkDeviceSize pass_a_empty_hist_bytes = 0;
+  VkBuffer pass_a_empty_edges = VK_NULL_HANDLE;
+  VkDeviceMemory pass_a_empty_edges_memory = VK_NULL_HANDLE;
+  VkDescriptorSet pass_a_empty_set = VK_NULL_HANDLE;
+  uint32_t pass_a_empty_groups = 1;
+  enum class PassAMode { None, Full, Local, Stamp };
+  PassAMode pass_a_mode = PassAMode::Full;
+  bool pass_b_only = false;
+  float alpha = 1.f;
+  float histogram_alpha = 1.f;
+  float host_alpha = 1.f;
+  PassAHistogram host_hist;
+  EmptyTileOperator q_empty{};
+  bool have_solution = false;
+  std::vector<uint32_t> dirty_slots;
+  VkBuffer error_plot_buffer = VK_NULL_HANDLE;
+  VkDeviceMemory error_plot_memory = VK_NULL_HANDLE;
+  uint32_t error_plot_count = 0;
+  VulkanFillConfig config;
+  bool key_was_down[512]{};
   bool reported_startup = false;
 
   VkRenderPass pass_d_render_pass = VK_NULL_HANDLE;
@@ -306,10 +348,12 @@ struct VulkanFillApp::Impl {
   VkDescriptorSet pass_d_set = VK_NULL_HANDLE;
   std::vector<VkFramebuffer> pass_d_framebuffers;
 
-  explicit Impl(int width, int height) {
+  explicit Impl(VulkanFillConfig config_in) : config(std::move(config_in)) {
     if (!glfwInit()) throw std::runtime_error("glfwInit failed");
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    window = glfwCreateWindow(width, height, "helmholtz-wods — wave height", nullptr, nullptr);
+    glfwWindowHint(GLFW_COCOA_RETINA_FRAMEBUFFER, GLFW_FALSE);
+    window = glfwCreateWindow(config.width, config.height, "helmholtz-wods — wave height", nullptr,
+                              nullptr);
     if (!window) throw std::runtime_error("glfwCreateWindow failed");
     glfwSetWindowUserPointer(window, this);
     glfwSetFramebufferSizeCallback(window, [](GLFWwindow* w, int, int) {
@@ -673,7 +717,8 @@ struct VulkanFillApp::Impl {
     }
     pass_c_query = frames * 2;
     pass_a_query = frames * 2 + 2;
-    timer.init(device, physical, queue_family, frames * 2 + 4);
+    pass_a_empty_query = frames * 2 + 4;
+    timer.init(device, physical, queue_family, frames * 2 + 6);
   }
 
   void destroy_interface_buffer() {
@@ -687,35 +732,44 @@ struct VulkanFillApp::Impl {
     interface_bytes = 0;
   }
 
-  // Circle+box 4×4 grid. The buffer stays one vec2 per histogram_slot.
-  // Pass A fills it: unpack the GPU bins, solve (I − Q) u = b, then copy.
+  bool obstacle_touches(std::array<float, 2> min, std::array<float, 2> max) const {
+    const std::array<std::array<float, 2>, 5> samples{{
+        min,
+        {max[0], min[1]},
+        {min[0], max[1]},
+        max,
+        {0.5f * (min[0] + max[0]), 0.5f * (min[1] + max[1])},
+    }};
+    for (const auto& p : samples) {
+      if (pass_scene.obstacle_distance(p) <= 0.f) return true;
+    }
+    return false;
+  }
+
+  void rebuild_grid() {
+    pass_grid = TileGrid::build(
+        pass_scene.tank_size, 4, 4,
+        [this](std::array<float, 2> min, std::array<float, 2> max) {
+          return obstacle_touches(min, max);
+        });
+  }
+
+  // Default scene is make_example_scene. One vec2 per interface_slot.
   void create_interface_buffer() {
     const std::array<float, 2> tank{1.f, 1.f};
-    pass_scene = make_circle_box_scene(tank[0], tank[1]);
-    pass_grid = TileGrid::build(
-        tank, 4, 4, [this](std::array<float, 2> min, std::array<float, 2> max) {
-          const std::array<std::array<float, 2>, 5> samples{{
-              min,
-              {max[0], min[1]},
-              {min[0], max[1]},
-              max,
-              {0.5f * (min[0] + max[0]), 0.5f * (min[1] + max[1])},
-          }};
-          for (const auto& p : samples) {
-            if (pass_scene.obstacle_distance(p) <= 0.f) return true;
-          }
-          return false;
-        });
+    pass_scene = config.circle_box ? make_circle_box_scene(tank[0], tank[1])
+                                   : make_example_scene(tank[0], tank[1]);
+    rebuild_grid();
     const TileGrid& grid = pass_grid;
 
-    if (grid.histogram_slots == 0) {
-      throw std::runtime_error("circle+box scene produced no slotted co-edges");
+    if (grid.interface_slots == 0) {
+      throw std::runtime_error("scene produced no co-edges");
     }
 
     static_assert(sizeof(Complex32) == 8, "InterfaceValues vec2 stride must be 8");
 
     destroy_interface_buffer();
-    interface_slots = grid.histogram_slots;
+    interface_slots = grid.interface_slots;
     interface_bytes = sizeof(Complex32) * interface_slots;
 
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -749,28 +803,51 @@ struct VulkanFillApp::Impl {
     if (!pass_a_histogram_mapped || !interface_mapped) {
       throw std::runtime_error("Pass B needs the Pass A histogram and the interface buffer");
     }
-    if (pass_a_slots == 0 || pass_a_walks == 0 || pass_a_slots != interface_slots) {
-      throw std::runtime_error("Pass A slot count does not match the interface buffer");
+    if (pass_a_walks == 0 || pass_a_interface == 0 || pass_a_interface != interface_slots) {
+      throw std::runtime_error("Pass A interface count does not match the interface buffer");
     }
 
-    const uint32_t bin_count = pass_a_slots * (pass_a_slots + 1u);
+    const uint32_t bin_count = pass_a_interface * (pass_a_interface + 1u);
     std::vector<PassABin> bins(bin_count);
     std::memcpy(bins.data(), pass_a_histogram_mapped, sizeof(PassABin) * bins.size());
 
     const auto started = std::chrono::steady_clock::now();
-    const PassAHistogram hist =
-        unpack_pass_a_fixed_bins(bins, pass_a_slots, pass_a_walks);
+    PassAHistogram hist = unpack_pass_a_fixed_bins(bins, pass_a_interface, pass_a_walks);
+    if (histogram_alpha > 0.f && std::fabs(alpha - histogram_alpha) > 1e-6f) {
+      const float scale = alpha / histogram_alpha;
+      for (Complex32& b : hist.b) b = b * scale;
+    }
+    stamp_empty_operator(hist, pass_grid, q_empty, alpha);
     const PassBResult pass_b = solve_pass_b(hist);
     const double ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
             .count();
-    if (!pass_b.ok || pass_b.interface_values.size() != pass_a_slots) {
+    if (!pass_b.ok || pass_b.interface_values.size() != pass_a_interface) {
       throw std::runtime_error("Pass B (I - Q) u = b was singular or non-finite");
     }
 
+    host_hist = std::move(hist);
+    host_alpha = alpha;
+    have_solution = true;
     std::memcpy(interface_mapped, pass_b.interface_values.data(),
                 sizeof(Complex32) * pass_b.interface_values.size());
-    std::cout << "Pass B solved " << pass_a_slots << " interface values, residual "
+    std::cout << "Pass B solved " << pass_a_interface << " interface values, residual "
+              << pass_b.relative_residual << "\n";
+    std::cout << std::fixed << std::setprecision(3) << "pass-b " << ms << " ms (fence)\n";
+  }
+
+  void solve_host_histogram() {
+    const auto started = std::chrono::steady_clock::now();
+    const PassBResult pass_b = solve_pass_b(host_hist);
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
+            .count();
+    if (!pass_b.ok || pass_b.interface_values.size() != interface_slots) {
+      throw std::runtime_error("Pass B (I - Q) u = b was singular or non-finite");
+    }
+    std::memcpy(interface_mapped, pass_b.interface_values.data(),
+                sizeof(Complex32) * pass_b.interface_values.size());
+    std::cout << "Pass B solved " << interface_slots << " interface values, residual "
               << pass_b.relative_residual << "\n";
     std::cout << std::fixed << std::setprecision(3) << "pass-b " << ms << " ms (fence)\n";
   }
@@ -830,6 +907,9 @@ struct VulkanFillApp::Impl {
     destroy_host_buffer(pass_c_nodes, pass_c_nodes_memory);
     destroy_host_buffer(pass_c_edges, pass_c_edges_memory);
     destroy_host_buffer(pass_c_tiles, pass_c_tiles_memory);
+    pass_c_frame_mapped = nullptr;
+    pass_c_nodes_mapped = nullptr;
+    pass_c_edges_mapped = nullptr;
     pass_c_pipeline = VK_NULL_HANDLE;
     pass_c_pipeline_layout = VK_NULL_HANDLE;
     pass_c_pool = VK_NULL_HANDLE;
@@ -853,10 +933,12 @@ struct VulkanFillApp::Impl {
           "RG32F storage image is not supported on this device; Pass C needs an SSBO fallback");
     }
 
+    field_extent.width = std::max(config.width, 1);
+    field_extent.height = std::max(config.height, 1);
     VkImageCreateInfo image_info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     image_info.imageType = VK_IMAGE_TYPE_2D;
     image_info.format = VK_FORMAT_R32G32_SFLOAT;
-    image_info.extent = {extent.width, extent.height, 1};
+    image_info.extent = {field_extent.width, field_extent.height, 1};
     image_info.mipLevels = 1;
     image_info.arrayLayers = 1;
     image_info.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -891,13 +973,13 @@ struct VulkanFillApp::Impl {
     PassCFrame frame{};
     frame.tank_size[0] = pass_scene.tank_size[0];
     frame.tank_size[1] = pass_scene.tank_size[1];
-    frame.resolution[0] = static_cast<float>(extent.width);
-    frame.resolution[1] = static_cast<float>(extent.height);
+    frame.resolution[0] = static_cast<float>(field_extent.width);
+    frame.resolution[1] = static_cast<float>(field_extent.height);
     frame.k = 2.f;
     frame.eps = 1e-4f;
     frame.max_steps = 64;
     frame.phase = 0.f;
-    frame.walks_per_pixel = 1;
+    frame.walks_per_pixel = std::max(config.walks_per_pixel, 1u);
     frame.seed = 1;
     frame.node_count = static_cast<uint32_t>(pass_scene.obstacles.size());
     frame.radius_cap = 0.15f;
@@ -905,12 +987,14 @@ struct VulkanFillApp::Impl {
     frame.tile_ny = pass_grid.ny;
     frame.slot_count = pass_grid.histogram_slots;
     frame.interface_count = pass_grid.interface_slots;
-    frame.alpha = 1.f;
+    frame.alpha = alpha;
+    frame.skip_tiles = 0;
 
     HostBuffer frame_buffer =
         create_host_buffer(sizeof(PassCFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     pass_c_frame = frame_buffer.buffer;
     pass_c_frame_memory = frame_buffer.memory;
+    pass_c_frame_mapped = frame_buffer.mapped;
     std::memcpy(frame_buffer.mapped, &frame, sizeof(frame));
 
     std::vector<PassCSdfNode> nodes(std::max<std::size_t>(pass_scene.obstacles.size(), 1));
@@ -921,19 +1005,23 @@ struct VulkanFillApp::Impl {
                                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     pass_c_nodes = node_buffer.buffer;
     pass_c_nodes_memory = node_buffer.memory;
+    pass_c_nodes_mapped = node_buffer.mapped;
     std::memcpy(node_buffer.mapped, nodes.data(), sizeof(PassCSdfNode) * nodes.size());
 
-    std::vector<PassCCoEdge> edges(pass_grid.histogram_slots);
-    for (const CoEdge& edge : pass_grid.co_edges) {
-      if (!edge.histogram_slot) continue;
-      const uint32_t slot = *edge.histogram_slot;
-      if (slot >= edges.size()) throw std::runtime_error("Pass C co-edge slot is out of range");
-      edges[slot] = pack_pass_c_coedge(edge, pass_grid);
+    std::vector<PassCCoEdge> edges(std::max(pass_grid.interface_slots, 1u));
+    if (pass_grid.interface_slots > 0) {
+      for (const CoEdge& edge : pass_grid.co_edges) {
+        if (edge.interface_slot >= edges.size()) {
+          throw std::runtime_error("Pass C interface slot is out of range");
+        }
+        edges[edge.interface_slot] = pack_pass_c_coedge(edge, pass_grid);
+      }
     }
     HostBuffer edge_buffer = create_host_buffer(sizeof(PassCCoEdge) * edges.size(),
                                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     pass_c_edges = edge_buffer.buffer;
     pass_c_edges_memory = edge_buffer.memory;
+    pass_c_edges_mapped = edge_buffer.mapped;
     std::memcpy(edge_buffer.mapped, edges.data(), sizeof(PassCCoEdge) * edges.size());
 
     std::vector<uint32_t> tile_flags(pass_grid.tiles.size());
@@ -1076,11 +1164,14 @@ struct VulkanFillApp::Impl {
   }
 
   void record_pass_a(VkCommandBuffer cmd) {
-    VkBuffer buffers[4] = {pass_a_frame, pass_c_nodes, pass_a_histogram, pass_c_edges};
-    VkDeviceSize sizes[4] = {sizeof(PassAFrame), sizeof(PassCSdfNode) * pass_node_count,
-                             pass_a_histogram_bytes, sizeof(PassCCoEdge) * pass_edge_count};
-    VkBufferMemoryBarrier upload[4]{};
-    for (int i = 0; i < 4; ++i) {
+    const VkDeviceSize dispatch_bytes = sizeof(PassCCoEdge) * std::max(pass_a_interface, 1u);
+    VkBuffer buffers[5] = {pass_a_frame, pass_c_nodes, pass_a_histogram, pass_a_dispatch,
+                           pass_c_edges};
+    VkDeviceSize sizes[5] = {sizeof(PassAFrame), sizeof(PassCSdfNode) * pass_node_count,
+                             pass_a_histogram_bytes, dispatch_bytes,
+                             sizeof(PassCCoEdge) * pass_edge_count};
+    VkBufferMemoryBarrier upload[5]{};
+    for (int i = 0; i < 5; ++i) {
       upload[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
       upload[i].srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
       upload[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -1091,7 +1182,7 @@ struct VulkanFillApp::Impl {
     }
     upload[2].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
-                         0, nullptr, 4, upload, 0, nullptr);
+                         0, nullptr, 5, upload, 0, nullptr);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass_a_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass_a_pipeline_layout, 0, 1,
@@ -1113,7 +1204,7 @@ struct VulkanFillApp::Impl {
 
   void record_pass_c(VkCommandBuffer cmd, const HostBuffer& readback) {
     const VkDeviceSize field_bytes =
-        static_cast<VkDeviceSize>(extent.width) * extent.height * sizeof(float) * 2;
+        static_cast<VkDeviceSize>(field_extent.width) * field_extent.height * sizeof(float) * 2;
     VkBuffer buffers[5] = {pass_c_frame, interface_buffer, pass_c_nodes, pass_c_edges, pass_c_tiles};
     VkDeviceSize sizes[5] = {sizeof(PassCFrame), interface_bytes,
                              sizeof(PassCSdfNode) * pass_node_count,
@@ -1139,7 +1230,7 @@ struct VulkanFillApp::Impl {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass_c_pipeline_layout, 0, 1,
                             &pass_c_set, 0, nullptr);
     timer.mark_begin(cmd, pass_c_query, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    vkCmdDispatch(cmd, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+    vkCmdDispatch(cmd, (field_extent.width + 7) / 8, (field_extent.height + 7) / 8, 1);
     timer.mark_end(cmd, pass_c_query, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
     image_barrier(cmd, field_image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -1147,7 +1238,7 @@ struct VulkanFillApp::Impl {
                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {extent.width, extent.height, 1};
+    region.imageExtent = {field_extent.width, field_extent.height, 1};
     vkCmdCopyImageToBuffer(cmd, field_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer,
                            1, &region);
     VkBufferMemoryBarrier readback_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
@@ -1172,15 +1263,30 @@ struct VulkanFillApp::Impl {
     };
     const auto* pixels = static_cast<const Pixel*>(readback.mapped);
     const std::size_t count =
-        static_cast<std::size_t>(extent.width) * static_cast<std::size_t>(extent.height);
+        static_cast<std::size_t>(field_extent.width) * static_cast<std::size_t>(field_extent.height);
     std::size_t nonzero = 0;
     for (std::size_t i = 0; i < count; ++i) {
       if (pixels[i].re != 0.f || pixels[i].im != 0.f) ++nonzero;
     }
     const std::size_t center =
-        (static_cast<std::size_t>(extent.height) / 2) * extent.width + extent.width / 2;
-    std::cout << "Pass C field " << extent.width << "x" << extent.height << ", nonzero " << nonzero
+        (static_cast<std::size_t>(field_extent.height) / 2) * field_extent.width +
+        field_extent.width / 2;
+    std::cout << "Pass C field " << field_extent.width << "x" << field_extent.height
+              << ", present " << extent.width << "x" << extent.height << ", nonzero " << nonzero
               << ", center (" << pixels[center].re << ", " << pixels[center].im << ")\n";
+    auto sample = [&](float x, float y, const char* name) {
+      const uint32_t px =
+          std::min(field_extent.width - 1u, static_cast<uint32_t>(x * field_extent.width));
+      const uint32_t py =
+          std::min(field_extent.height - 1u, static_cast<uint32_t>(y * field_extent.height));
+      const Pixel& pixel = pixels[static_cast<std::size_t>(py) * field_extent.width + px];
+      std::cout << "  height " << name << " " << pixel.re << "\n";
+    };
+    if (!config.circle_box) {
+      sample(0.48f, 0.55f, "near bitten circle");
+      sample(0.62f, 0.72f, "near box");
+      sample(0.52f, 0.12f, "near rounded box");
+    }
   }
 
   void destroy_pass_a() {
@@ -1191,13 +1297,22 @@ struct VulkanFillApp::Impl {
     if (pass_a_set_layout) vkDestroyDescriptorSetLayout(device, pass_a_set_layout, nullptr);
     destroy_host_buffer(pass_a_frame, pass_a_frame_memory);
     destroy_host_buffer(pass_a_histogram, pass_a_histogram_memory);
+    destroy_host_buffer(pass_a_dispatch, pass_a_dispatch_memory);
+    destroy_host_buffer(pass_a_empty_frame, pass_a_empty_frame_memory);
+    destroy_host_buffer(pass_a_empty_hist, pass_a_empty_hist_memory);
+    destroy_host_buffer(pass_a_empty_edges, pass_a_empty_edges_memory);
     pass_a_histogram_mapped = nullptr;
+    pass_a_frame_mapped = nullptr;
+    pass_a_dispatch_mapped = nullptr;
+    pass_a_empty_hist_mapped = nullptr;
     pass_a_pipeline = VK_NULL_HANDLE;
     pass_a_pipeline_layout = VK_NULL_HANDLE;
     pass_a_pool = VK_NULL_HANDLE;
     pass_a_set_layout = VK_NULL_HANDLE;
     pass_a_set = VK_NULL_HANDLE;
+    pass_a_empty_set = VK_NULL_HANDLE;
     pass_a_histogram_bytes = 0;
+    pass_a_empty_hist_bytes = 0;
   }
 
   void create_pass_a() {
@@ -1218,17 +1333,21 @@ struct VulkanFillApp::Impl {
     frame.tile_ny = pass_grid.ny;
     frame.slot_count = pass_grid.histogram_slots;
     frame.interface_count = pass_grid.interface_slots;
-    frame.alpha = 1.f;
+    frame.alpha = alpha;
+    frame.empty_mode = 0;
     pass_a_slots = frame.slot_count;
+    pass_a_interface = frame.interface_count;
     pass_a_walks = frame.walks_per_bucket;
+    histogram_alpha = alpha;
 
     HostBuffer frame_buffer =
         create_host_buffer(sizeof(PassAFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     pass_a_frame = frame_buffer.buffer;
     pass_a_frame_memory = frame_buffer.memory;
+    pass_a_frame_mapped = frame_buffer.mapped;
     std::memcpy(frame_buffer.mapped, &frame, sizeof(frame));
 
-    const uint32_t bins = frame.slot_count * (frame.slot_count + 1u);
+    const uint32_t bins = frame.interface_count * (frame.interface_count + 1u);
     pass_a_histogram_bytes = sizeof(int32_t) * 2 * bins;
     HostBuffer histogram =
         create_host_buffer(pass_a_histogram_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -1238,9 +1357,23 @@ struct VulkanFillApp::Impl {
     std::memset(histogram.mapped, 0, static_cast<std::size_t>(pass_a_histogram_bytes));
 
     const uint32_t walks = frame.slot_count * frame.walks_per_bucket;
-    pass_a_groups = (walks + 63u) / 64u;
+    pass_a_groups = std::max((walks + 63u) / 64u, 1u);
 
-    VkDescriptorSetLayoutBinding bindings[4]{};
+    std::vector<PassCCoEdge> dispatch(std::max(pass_a_interface, 1u));
+    for (const CoEdge& edge : pass_grid.co_edges) {
+      if (!edge.histogram_slot) continue;
+      const uint32_t slot = *edge.histogram_slot;
+      if (slot >= dispatch.size()) throw std::runtime_error("Pass A dispatch slot is out of range");
+      dispatch[slot] = pack_pass_c_coedge(edge, pass_grid);
+    }
+    HostBuffer dispatch_buffer = create_host_buffer(sizeof(PassCCoEdge) * dispatch.size(),
+                                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    pass_a_dispatch = dispatch_buffer.buffer;
+    pass_a_dispatch_memory = dispatch_buffer.memory;
+    pass_a_dispatch_mapped = dispatch_buffer.mapped;
+    std::memcpy(dispatch_buffer.mapped, dispatch.data(), sizeof(PassCCoEdge) * dispatch.size());
+
+    VkDescriptorSetLayoutBinding bindings[5]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -1257,10 +1390,14 @@ struct VulkanFillApp::Impl {
     bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[3].descriptorCount = 1;
     bindings[3].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    bindings[4].binding = 4;
+    bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[4].descriptorCount = 1;
+    bindings[4].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
     VkDescriptorSetLayoutCreateInfo layout_info{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout_info.bindingCount = 4;
+    layout_info.bindingCount = 5;
     layout_info.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(device, &layout_info, nullptr, &pass_a_set_layout) !=
         VK_SUCCESS) {
@@ -1292,11 +1429,11 @@ struct VulkanFillApp::Impl {
     vkDestroyShaderModule(device, module, nullptr);
 
     VkDescriptorPoolSize pool_sizes[2] = {
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8},
     };
     VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pool_info.maxSets = 1;
+    pool_info.maxSets = 2;
     pool_info.poolSizeCount = 2;
     pool_info.pPoolSizes = pool_sizes;
     if (vkCreateDescriptorPool(device, &pool_info, nullptr, &pass_a_pool) != VK_SUCCESS) {
@@ -1313,8 +1450,9 @@ struct VulkanFillApp::Impl {
     VkDescriptorBufferInfo frame_info{pass_a_frame, 0, sizeof(PassAFrame)};
     VkDescriptorBufferInfo node_info{pass_c_nodes, 0, sizeof(PassCSdfNode) * pass_node_count};
     VkDescriptorBufferInfo hist_info{pass_a_histogram, 0, pass_a_histogram_bytes};
-    VkDescriptorBufferInfo edge_info{pass_c_edges, 0, sizeof(PassCCoEdge) * pass_edge_count};
-    VkWriteDescriptorSet writes[4]{};
+    VkDescriptorBufferInfo edge_info{pass_a_dispatch, 0, sizeof(PassCCoEdge) * dispatch.size()};
+    VkDescriptorBufferInfo all_info{pass_c_edges, 0, sizeof(PassCCoEdge) * pass_edge_count};
+    VkWriteDescriptorSet writes[5]{};
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = pass_a_set;
     writes[0].dstBinding = 0;
@@ -1339,7 +1477,165 @@ struct VulkanFillApp::Impl {
     writes[3].descriptorCount = 1;
     writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[3].pBufferInfo = &edge_info;
-    vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
+    writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[4].dstSet = pass_a_set;
+    writes[4].dstBinding = 4;
+    writes[4].descriptorCount = 1;
+    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[4].pBufferInfo = &all_info;
+    vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
+    create_empty_pass_a();
+    pass_a_mode = PassAMode::Full;
+  }
+
+  void create_empty_pass_a() {
+    const auto tile = empty_operator_tile_size(pass_grid);
+    const float dx = tile[0];
+    const float dy = tile[1];
+    PassAFrame frame{};
+    frame.tank_size[0] = pass_scene.tank_size[0];
+    frame.tank_size[1] = pass_scene.tank_size[1];
+    frame.k = 2.f;
+    frame.eps = 1e-4f;
+    frame.max_steps = 64;
+    frame.walks_per_bucket = pass_a_walks;
+    frame.seed = 1;
+    frame.node_count = 0;
+    frame.radius_cap = 0.15f;
+    frame.tile_nx = 1;
+    frame.tile_ny = 1;
+    frame.slot_count = 4;
+    frame.interface_count = 4;
+    frame.alpha = alpha;
+    frame.empty_mode = 1;
+    HostBuffer frame_buffer =
+        create_host_buffer(sizeof(PassAFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    pass_a_empty_frame = frame_buffer.buffer;
+    pass_a_empty_frame_memory = frame_buffer.memory;
+    std::memcpy(frame_buffer.mapped, &frame, sizeof(frame));
+
+    pass_a_empty_hist_bytes = sizeof(PassABin) * 4u * 5u;
+    HostBuffer histogram =
+        create_host_buffer(pass_a_empty_hist_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    pass_a_empty_hist = histogram.buffer;
+    pass_a_empty_hist_memory = histogram.memory;
+    pass_a_empty_hist_mapped = histogram.mapped;
+    std::memset(histogram.mapped, 0, static_cast<std::size_t>(pass_a_empty_hist_bytes));
+
+    std::array<PassCCoEdge, 4> edges{};
+    auto side = [&](int i, float ax, float ay, float bx, float by, uint32_t kind) {
+      edges[static_cast<std::size_t>(i)].a[0] = ax;
+      edges[static_cast<std::size_t>(i)].a[1] = ay;
+      edges[static_cast<std::size_t>(i)].b[0] = bx;
+      edges[static_cast<std::size_t>(i)].b[1] = by;
+      edges[static_cast<std::size_t>(i)].tile_max[0] = dx;
+      edges[static_cast<std::size_t>(i)].tile_max[1] = dy;
+      edges[static_cast<std::size_t>(i)].slot = static_cast<uint32_t>(i);
+      edges[static_cast<std::size_t>(i)].kind = kind;
+      edges[static_cast<std::size_t>(i)].interface_slot = static_cast<uint32_t>(i);
+    };
+    side(0, 0.f, 0.f, 0.f, dy, 0u);
+    side(1, dx, 0.f, dx, dy, 0u);
+    side(2, 0.f, 0.f, dx, 0.f, 1u);
+    side(3, 0.f, dy, dx, dy, 1u);
+    HostBuffer edge_buffer =
+        create_host_buffer(sizeof(edges), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    pass_a_empty_edges = edge_buffer.buffer;
+    pass_a_empty_edges_memory = edge_buffer.memory;
+    std::memcpy(edge_buffer.mapped, edges.data(), sizeof(edges));
+
+    const uint32_t empty_walks = 4u * pass_a_walks;
+    pass_a_empty_groups = std::max((empty_walks + 63u) / 64u, 1u);
+
+    VkDescriptorSetAllocateInfo alloc_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    alloc_info.descriptorPool = pass_a_pool;
+    alloc_info.descriptorSetCount = 1;
+    alloc_info.pSetLayouts = &pass_a_set_layout;
+    if (vkAllocateDescriptorSets(device, &alloc_info, &pass_a_empty_set) != VK_SUCCESS) {
+      throw std::runtime_error("empty Pass A descriptor set failed");
+    }
+    VkDescriptorBufferInfo frame_info{pass_a_empty_frame, 0, sizeof(PassAFrame)};
+    VkDescriptorBufferInfo node_info{pass_c_nodes, 0, sizeof(PassCSdfNode) * pass_node_count};
+    VkDescriptorBufferInfo hist_info{pass_a_empty_hist, 0, pass_a_empty_hist_bytes};
+    VkDescriptorBufferInfo edge_info{pass_a_empty_edges, 0, sizeof(edges)};
+    VkWriteDescriptorSet writes[5]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = pass_a_empty_set;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[0].pBufferInfo = &frame_info;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = pass_a_empty_set;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[1].pBufferInfo = &node_info;
+    writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[2].dstSet = pass_a_empty_set;
+    writes[2].dstBinding = 2;
+    writes[2].descriptorCount = 1;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[2].pBufferInfo = &hist_info;
+    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet = pass_a_empty_set;
+    writes[3].dstBinding = 3;
+    writes[3].descriptorCount = 1;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[3].pBufferInfo = &edge_info;
+    writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[4].dstSet = pass_a_empty_set;
+    writes[4].dstBinding = 4;
+    writes[4].descriptorCount = 1;
+    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[4].pBufferInfo = &edge_info;
+    vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
+  }
+
+  void record_pass_a_empty(VkCommandBuffer cmd) {
+    VkBuffer buffers[4] = {pass_a_empty_frame, pass_c_nodes, pass_a_empty_hist, pass_a_empty_edges};
+    VkDeviceSize sizes[4] = {sizeof(PassAFrame), sizeof(PassCSdfNode) * pass_node_count,
+                             pass_a_empty_hist_bytes, sizeof(PassCCoEdge) * 4u};
+    VkBufferMemoryBarrier upload[4]{};
+    for (int i = 0; i < 4; ++i) {
+      upload[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+      upload[i].srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+      upload[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+      upload[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      upload[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      upload[i].buffer = buffers[i];
+      upload[i].size = sizes[i];
+    }
+    upload[2].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
+                         nullptr, 4, upload, 0, nullptr);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass_a_pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass_a_pipeline_layout, 0, 1,
+                            &pass_a_empty_set, 0, nullptr);
+    timer.mark_begin(cmd, pass_a_empty_query, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    vkCmdDispatch(cmd, pass_a_empty_groups, 1, 1);
+    timer.mark_end(cmd, pass_a_empty_query, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    VkBufferMemoryBarrier readback{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    readback.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    readback.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    readback.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    readback.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    readback.buffer = pass_a_empty_hist;
+    readback.size = pass_a_empty_hist_bytes;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0,
+                         nullptr, 1, &readback, 0, nullptr);
+  }
+
+  void read_empty_operator() {
+    const auto* bins = static_cast<const PassABin*>(pass_a_empty_hist_mapped);
+    const float inv = 1.f / (1e6f * static_cast<float>(pass_a_walks));
+    for (uint32_t s = 0; s < 4u; ++s) {
+      for (uint32_t t = 0; t < 4u; ++t) {
+        const PassABin& bin = bins[s * 5u + t];
+        q_empty.q[static_cast<std::size_t>(s) * 4u + t] = Complex32{
+            static_cast<float>(bin.re) * inv, static_cast<float>(bin.im) * inv};
+      }
+    }
   }
 
   void destroy_swapchain_resources() {
@@ -1404,6 +1700,7 @@ struct VulkanFillApp::Impl {
     if (pass_d_pool) vkDestroyDescriptorPool(device, pass_d_pool, nullptr);
     if (pass_d_set_layout) vkDestroyDescriptorSetLayout(device, pass_d_set_layout, nullptr);
     if (pass_d_render_pass) vkDestroyRenderPass(device, pass_d_render_pass, nullptr);
+    destroy_host_buffer(error_plot_buffer, error_plot_memory);
     pass_d_pipeline = VK_NULL_HANDLE;
     pass_d_pipeline_layout = VK_NULL_HANDLE;
     pass_d_pool = VK_NULL_HANDLE;
@@ -1464,15 +1761,20 @@ struct VulkanFillApp::Impl {
       throw std::runtime_error("Pass D render pass failed");
     }
 
-    VkDescriptorSetLayoutBinding binding{};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    load_error_plot();
+    VkDescriptorSetLayoutBinding binding[2]{};
+    binding[0].binding = 0;
+    binding[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    binding[0].descriptorCount = 1;
+    binding[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    binding[1].binding = 1;
+    binding[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    binding[1].descriptorCount = 1;
+    binding[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutCreateInfo layout_info{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout_info.bindingCount = 1;
-    layout_info.pBindings = &binding;
+    layout_info.bindingCount = 2;
+    layout_info.pBindings = binding;
     if (vkCreateDescriptorSetLayout(device, &layout_info, nullptr, &pass_d_set_layout) !=
         VK_SUCCESS) {
       throw std::runtime_error("Pass D descriptor layout failed");
@@ -1561,11 +1863,14 @@ struct VulkanFillApp::Impl {
     vkDestroyShaderModule(device, vert, nullptr);
     vkDestroyShaderModule(device, frag, nullptr);
 
-    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1};
+    VkDescriptorPoolSize pool_sizes[2] = {
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
+    };
     VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool_info.maxSets = 1;
-    pool_info.poolSizeCount = 1;
-    pool_info.pPoolSizes = &pool_size;
+    pool_info.poolSizeCount = 2;
+    pool_info.pPoolSizes = pool_sizes;
     if (vkCreateDescriptorPool(device, &pool_info, nullptr, &pass_d_pool) != VK_SUCCESS) {
       throw std::runtime_error("Pass D descriptor pool failed");
     }
@@ -1578,16 +1883,222 @@ struct VulkanFillApp::Impl {
     }
 
     VkDescriptorImageInfo field_info{VK_NULL_HANDLE, field_view, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = pass_d_set;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    write.pImageInfo = &field_info;
-    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    VkDescriptorBufferInfo plot_info{error_plot_buffer, 0,
+                                    sizeof(float) * 4u * std::max(error_plot_count, 1u)};
+    VkWriteDescriptorSet write[2]{};
+    write[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write[0].dstSet = pass_d_set;
+    write[0].dstBinding = 0;
+    write[0].descriptorCount = 1;
+    write[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    write[0].pImageInfo = &field_info;
+    write[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write[1].dstSet = pass_d_set;
+    write[1].dstBinding = 1;
+    write[1].descriptorCount = 1;
+    write[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write[1].pBufferInfo = &plot_info;
+    vkUpdateDescriptorSets(device, 2, write, 0, nullptr);
 
     create_pass_d_framebuffers();
     std::cout << "Pass D presenting field image; phase only from here\n";
+  }
+
+  void load_error_plot() {
+    std::vector<float> rows;
+    std::ifstream in;
+    const char* paths[] = {"build/ablation.csv", "ablation.csv"};
+    for (const char* path : paths) {
+      in.open(path);
+      if (in) break;
+    }
+    if (in) {
+      std::string line;
+      while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        for (char& c : line) {
+          if (c == ',') c = ' ';
+        }
+        std::istringstream ss(line);
+        std::vector<float> nums;
+        float value = 0.f;
+        while (ss >> value) nums.push_back(value);
+        if (nums.size() == 3) {
+          rows.push_back(nums[0]);
+          rows.push_back(nums[1]);
+          rows.push_back(nums[2]);
+          rows.push_back(0.f);
+        } else if (nums.size() >= 4 && std::fabs(nums[1] - 4.f) < 0.5f) {
+          rows.push_back(nums[0]);
+          rows.push_back(nums[2]);
+          rows.push_back(nums[3]);
+          rows.push_back(0.f);
+        }
+        if (rows.size() >= 8u * 4u) break;
+      }
+    }
+    error_plot_count = static_cast<uint32_t>(rows.size() / 4u);
+    if (rows.empty()) rows = {0.f, 0.f, 0.f, 0.f};
+    HostBuffer buffer = create_host_buffer(sizeof(float) * rows.size(),
+                                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    error_plot_buffer = buffer.buffer;
+    error_plot_memory = buffer.memory;
+    std::memcpy(buffer.mapped, rows.data(), sizeof(float) * rows.size());
+    if (error_plot_count > 0) {
+      std::cout << "Error plot: " << error_plot_count << " buckets from ablation.csv\n";
+    }
+  }
+
+  void sync_scene_buffers() {
+    if (!pass_c_nodes_mapped || !pass_c_edges_mapped || !pass_c_frame_mapped) return;
+    std::vector<PassCSdfNode> nodes(std::max<std::size_t>(pass_scene.obstacles.size(), 1));
+    for (std::size_t i = 0; i < pass_scene.obstacles.size(); ++i) {
+      nodes[i] = pack_pass_c_node(pass_scene.obstacles[i]);
+    }
+    std::memcpy(pass_c_nodes_mapped, nodes.data(), sizeof(PassCSdfNode) * nodes.size());
+    pass_node_count = static_cast<uint32_t>(nodes.size());
+
+    std::vector<PassCCoEdge> edges(std::max(pass_grid.interface_slots, 1u));
+    for (const CoEdge& edge : pass_grid.co_edges) {
+      if (edge.interface_slot < edges.size()) edges[edge.interface_slot] = pack_pass_c_coedge(edge, pass_grid);
+    }
+    std::memcpy(pass_c_edges_mapped, edges.data(), sizeof(PassCCoEdge) * edges.size());
+
+    auto* frame = static_cast<PassCFrame*>(pass_c_frame_mapped);
+    frame->alpha = alpha;
+    frame->node_count = static_cast<uint32_t>(pass_scene.obstacles.size());
+    frame->slot_count = pass_grid.histogram_slots;
+    frame->interface_count = pass_grid.interface_slots;
+    frame->skip_tiles = 0;
+  }
+
+  void write_pass_a_dispatch(const std::vector<uint32_t>& slots) {
+    if (!pass_a_dispatch_mapped || !pass_a_frame_mapped || !pass_a_histogram_mapped) return;
+    std::vector<PassCCoEdge> packed(std::max(pass_a_interface, 1u));
+    auto* bins = static_cast<PassABin*>(pass_a_histogram_mapped);
+    const uint32_t stride = pass_a_interface + 1u;
+    uint32_t count = 0;
+    for (const CoEdge& edge : pass_grid.co_edges) {
+      if (!edge.histogram_slot) continue;
+      const bool wanted =
+          std::find(slots.begin(), slots.end(), *edge.histogram_slot) != slots.end();
+      if (!wanted) continue;
+      if (edge.interface_slot < pass_a_interface) {
+        std::memset(bins + static_cast<std::size_t>(edge.interface_slot) * stride, 0,
+                    sizeof(PassABin) * stride);
+      }
+      if (count < packed.size()) packed[count++] = pack_pass_c_coedge(edge, pass_grid);
+    }
+    std::memcpy(pass_a_dispatch_mapped, packed.data(), sizeof(PassCCoEdge) * packed.size());
+    auto* frame = static_cast<PassAFrame*>(pass_a_frame_mapped);
+    frame->slot_count = count;
+    frame->node_count = static_cast<uint32_t>(pass_scene.obstacles.size());
+    frame->alpha = histogram_alpha;
+    frame->empty_mode = 0;
+    frame->interface_count = pass_a_interface;
+    pass_a_groups = std::max((count * pass_a_walks + 63u) / 64u, 1u);
+    pass_a_slots = pass_grid.histogram_slots;
+  }
+
+  void prepare_full_dispatch() {
+    std::vector<uint32_t> all;
+    all.reserve(pass_grid.histogram_slots);
+    for (uint32_t s = 0; s < pass_grid.histogram_slots; ++s) all.push_back(s);
+    if (pass_a_histogram_mapped && pass_a_histogram_bytes > 0) {
+      std::memset(pass_a_histogram_mapped, 0, static_cast<std::size_t>(pass_a_histogram_bytes));
+    }
+    histogram_alpha = alpha;
+    write_pass_a_dispatch(all);
+  }
+
+  bool key_edge(int key) {
+    if (key < 0 || key >= 512) return false;
+    const bool down = glfwGetKey(window, key) == GLFW_PRESS;
+    const bool pressed = down && !key_was_down[key];
+    key_was_down[key] = down;
+    return pressed;
+  }
+
+  void move_box(float dx, float dy) {
+    if (config.circle_box || pass_scene.obstacles.size() < 3) return;
+    auto& box = pass_scene.obstacles[2];
+    const float hx = box.half_extents[0];
+    const float hy = box.half_extents[1];
+    const float x0 = box.transform[2][0];
+    const float y0 = box.transform[2][1];
+    const float x1 = std::clamp(x0 + dx, hx, pass_scene.tank_size[0] - hx);
+    const float y1 = std::clamp(y0 + dy, hy, pass_scene.tank_size[1] - hy);
+    if (x1 == x0 && y1 == y0) return;
+    const TileGrid before = pass_grid;
+    box.transform[2][0] = x1;
+    box.transform[2][1] = y1;
+    rebuild_grid();
+    const std::array<float, 2> aabb_min{std::min(x0, x1) - hx, std::min(y0, y1) - hy};
+    const std::array<float, 2> aabb_max{std::max(x0, x1) + hx, std::max(y0, y1) + hy};
+    dirty_slots = dirty_histogram_slots(before, pass_grid, Aabb2{aabb_min, aabb_max});
+    bool flipped = false;
+    if (before.co_edges.size() == pass_grid.co_edges.size()) {
+      for (std::size_t i = 0; i < before.co_edges.size(); ++i) {
+        if (before.co_edges[i].touches_obstacle != pass_grid.co_edges[i].touches_obstacle) {
+          flipped = true;
+        }
+      }
+    }
+    sync_scene_buffers();
+    if (!dirty_slots.empty()) {
+      write_pass_a_dispatch(dirty_slots);
+      pass_a_mode = PassAMode::Local;
+    } else if (flipped) {
+      pass_a_mode = PassAMode::Stamp;
+    }
+    pass_c_pending = true;
+    pass_b_only = false;
+  }
+
+  void set_alpha(float next) {
+    next = std::clamp(next, 0.f, 2.f);
+    if (std::fabs(next - alpha) < 1e-6f) return;
+    if (!have_solution || host_alpha == 0.f) {
+      alpha = next;
+      if (pass_c_frame_mapped) static_cast<PassCFrame*>(pass_c_frame_mapped)->alpha = alpha;
+      pass_a_mode = PassAMode::Full;
+      prepare_full_dispatch();
+      pass_c_pending = true;
+      return;
+    }
+    const float scale = next / host_alpha;
+    for (Complex32& b : host_hist.b) b = b * scale;
+    alpha = next;
+    host_alpha = next;
+    if (pass_c_frame_mapped) static_cast<PassCFrame*>(pass_c_frame_mapped)->alpha = alpha;
+    pass_b_only = true;
+    pass_a_mode = PassAMode::None;
+    pass_c_pending = true;
+  }
+
+  void reset_scene() {
+    const std::array<float, 2> tank = pass_scene.tank_size;
+    pass_scene = config.circle_box ? make_circle_box_scene(tank[0], tank[1])
+                                   : make_example_scene(tank[0], tank[1]);
+    alpha = 1.f;
+    host_alpha = 1.f;
+    histogram_alpha = 1.f;
+    rebuild_grid();
+    sync_scene_buffers();
+    prepare_full_dispatch();
+    pass_a_mode = PassAMode::Full;
+    pass_b_only = false;
+    pass_c_pending = true;
+  }
+
+  void handle_input() {
+    if (key_edge(GLFW_KEY_LEFT_BRACKET)) set_alpha(alpha - 0.1f);
+    if (key_edge(GLFW_KEY_RIGHT_BRACKET)) set_alpha(alpha + 0.1f);
+    if (key_edge(GLFW_KEY_R)) reset_scene();
+    if (key_edge(GLFW_KEY_A)) move_box(-0.02f, 0.f);
+    if (key_edge(GLFW_KEY_D)) move_box(0.02f, 0.f);
+    if (key_edge(GLFW_KEY_S)) move_box(0.f, 0.02f);
+    if (key_edge(GLFW_KEY_W)) move_box(0.f, -0.02f);
   }
 
   void draw_frame() {
@@ -1610,8 +2121,20 @@ struct VulkanFillApp::Impl {
     VkCommandBuffer cmd = command_buffers[fi];
     vkResetCommandBuffer(cmd, 0);
 
-    const bool record_a = pass_a_pending;
+    const bool record_unique = pass_a_mode == PassAMode::Full || pass_a_mode == PassAMode::Local;
+    const bool record_empty = pass_a_mode == PassAMode::Full;
+    const bool record_resolve =
+        record_unique || record_empty || pass_a_mode == PassAMode::Stamp;
+    const bool record_host_b = pass_b_only && !record_resolve;
     const bool record_c = pass_c_pending;
+    if (pass_a_mode == PassAMode::Full) {
+      std::cout << "passes=A,B,C\n";
+    } else if (pass_a_mode == PassAMode::Local || pass_a_mode == PassAMode::Stamp) {
+      std::cout << "passes=A-local,B,C dirty=" << dirty_slots.size()
+                << " unique=" << pass_grid.histogram_slots << "\n";
+    } else if (record_host_b) {
+      std::cout << "passes=B,C\n";
+    }
     HostBuffer readback{};
 
     // Pass A is its own submit so the CPU can solve (I − Q) u = b and copy
@@ -1647,7 +2170,7 @@ struct VulkanFillApp::Impl {
       return extra;
     };
 
-    if (record_a) {
+    if (record_unique) {
       VkCommandBuffer extra = begin_startup();
       record_pass_a(extra);
       if (vkEndCommandBuffer(extra) != VK_SUCCESS) {
@@ -1672,12 +2195,46 @@ struct VulkanFillApp::Impl {
       }
       timer.report("pass-a", pass_a_query, submitted_a);
       release_startup();
-      upload_solved_interface();
       vkResetFences(device, 1, &in_flight[fi]);
     }
+    if (record_empty) {
+      if (pass_a_empty_hist_mapped) {
+        std::memset(pass_a_empty_hist_mapped, 0, static_cast<std::size_t>(pass_a_empty_hist_bytes));
+      }
+      VkCommandBuffer extra = begin_startup();
+      record_pass_a_empty(extra);
+      if (vkEndCommandBuffer(extra) != VK_SUCCESS) {
+        startup[startup_count++] = extra;
+        release_startup();
+        if (record_c) destroy_host_buffer(readback.buffer, readback.memory);
+        throw std::runtime_error("empty Pass A end failed");
+      }
+      startup[startup_count++] = extra;
+      VkSubmitInfo submit_empty{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      submit_empty.commandBufferCount = 1;
+      submit_empty.pCommandBuffers = &extra;
+      const auto submitted_empty = std::chrono::steady_clock::now();
+      if (vkQueueSubmit(queue, 1, &submit_empty, in_flight[fi]) != VK_SUCCESS) {
+        release_startup();
+        throw std::runtime_error("empty Pass A submit failed");
+      }
+      if (vkWaitForFences(device, 1, &in_flight[fi], VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+        release_startup();
+        throw std::runtime_error("empty Pass A fence wait failed");
+      }
+      timer.report("pass-a-empty", pass_a_empty_query, submitted_empty);
+      release_startup();
+      read_empty_operator();
+      vkResetFences(device, 1, &in_flight[fi]);
+    }
+    if (record_resolve) {
+      upload_solved_interface();
+    } else if (record_host_b) {
+      solve_host_histogram();
+    }
     if (record_c) {
-      const VkDeviceSize field_bytes =
-          static_cast<VkDeviceSize>(extent.width) * extent.height * sizeof(float) * 2;
+      const VkDeviceSize field_bytes = static_cast<VkDeviceSize>(field_extent.width) *
+                                       field_extent.height * sizeof(float) * 2;
       readback = create_host_buffer(field_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
       VkCommandBuffer extra = begin_startup();
       record_pass_c(extra, readback);
@@ -1724,6 +2281,7 @@ struct VulkanFillApp::Impl {
     push.resolution[0] = static_cast<float>(extent.width);
     push.resolution[1] = static_cast<float>(extent.height);
     push.phase = std::chrono::duration<float>(elapsed).count();
+    push.pad = static_cast<float>(error_plot_count);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass_d_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass_d_pipeline_layout, 0, 1,
@@ -1767,7 +2325,7 @@ struct VulkanFillApp::Impl {
       throw std::runtime_error("Pass D fence wait failed");
     }
     release_startup();
-    if (record_a && record_c && !reported_startup) {
+    if (record_unique && record_c && !reported_startup) {
       std::cout << "RenderDoc: capture the first presented frame (Pass A, then Pass C and "
                    "Pass D)\n";
     }
@@ -1777,9 +2335,10 @@ struct VulkanFillApp::Impl {
       destroy_host_buffer(readback.buffer, readback.memory);
     }
     if (!reported_startup) timer.report("pass-d", query, submitted);
-    if (record_a) pass_a_pending = false;
+    pass_a_mode = PassAMode::None;
+    pass_b_only = false;
     if (record_c) pass_c_pending = false;
-    if (record_a && record_c) reported_startup = true;
+    if (record_unique && record_c) reported_startup = true;
 
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present.waitSemaphoreCount = 1;
@@ -1801,13 +2360,18 @@ struct VulkanFillApp::Impl {
   void loop() {
     while (!glfwWindowShouldClose(window)) {
       glfwPollEvents();
+      handle_input();
       draw_frame();
+      if (config.max_frames > 0 && frame_index >= config.max_frames) {
+        glfwSetWindowShouldClose(window, GLFW_TRUE);
+      }
     }
     vkDeviceWaitIdle(device);
   }
 };
 
-VulkanFillApp::VulkanFillApp(int width, int height) : impl_(std::make_unique<Impl>(width, height)) {}
+VulkanFillApp::VulkanFillApp(VulkanFillConfig config)
+    : impl_(std::make_unique<Impl>(std::move(config))) {}
 VulkanFillApp::~VulkanFillApp() = default;
 
 void VulkanFillApp::run() { impl_->loop(); }

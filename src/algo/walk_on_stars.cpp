@@ -688,6 +688,42 @@ PassAHistogram build_pass_a_histogram(const SceneSdf& scene, const TileGrid& gri
   return hist;
 }
 
+PassAHistogram build_pass_a_unique_interface_histogram(
+    const SceneSdf& scene, const TileGrid& grid, const WalkConfig& cfg,
+    uint32_t walks_per_bucket, uint32_t seed0) {
+  PassAHistogram hist;
+  hist.slot_count = grid.interface_slots;
+  hist.q.assign(static_cast<std::size_t>(hist.slot_count) * hist.slot_count,
+                Complex32::zero());
+  hist.b.assign(hist.slot_count, Complex32::zero());
+  if (grid.histogram_slots == 0u || walks_per_bucket == 0u) return hist;
+
+  const float inv_walks = 1.f / static_cast<float>(walks_per_bucket);
+  for (const CoEdge& edge : grid.co_edges) {
+    if (!edge.histogram_slot.has_value()) continue;
+    const uint32_t seed_slot = *edge.histogram_slot;
+    const uint32_t s = edge.interface_slot;
+    if (s >= hist.slot_count) continue;
+    const TileId source_tile = source_tile_for_co_edge(grid, edge);
+
+    for (uint32_t w = 0; w < walks_per_bucket; ++w) {
+      uint32_t walk_seed = co_edge_walk_seed(seed0, seed_slot, w);
+      const CoEdgeWalkResult res =
+          walk_from_co_edge(scene, grid, edge, source_tile, cfg, walk_seed);
+
+      if (res.exit == CoEdgeExitKind::CoEdge && res.dest_slot.has_value() &&
+          *res.dest_slot < hist.slot_count) {
+        hist.q_at(s, *res.dest_slot).re += res.total_weight * inv_walks;
+      } else if (res.exit == CoEdgeExitKind::Dirichlet) {
+        const float u_b = dirichlet_on_boundary(
+            res.endpoint[0], res.endpoint[1], scene.tank_size[0], cfg.alpha);
+        hist.b[s].re += res.total_weight * u_b * inv_walks;
+      }
+    }
+  }
+  return hist;
+}
+
 WosEstimate estimate_wos_at_point(const SceneSdf& scene, std::array<float, 2> p,
                                   const WalkConfig& cfg, uint32_t walks,
                                   uint32_t& seed, uint64_t* out_total_steps) {

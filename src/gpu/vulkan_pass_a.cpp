@@ -37,7 +37,7 @@ struct GpuFrame {
   uint32_t slot_count;
   uint32_t interface_count;
   float alpha;
-  uint32_t pad0;
+  uint32_t empty_mode;
   uint32_t pad1;
 };
 
@@ -143,7 +143,11 @@ GpuCoEdge pack_coedge(const CoEdge& edge, const TileGrid& grid) {
   gpu.tile_max[0] = source.max[0];
   gpu.tile_max[1] = source.max[1];
   gpu.slot = edge.histogram_slot.value_or(0);
-  gpu.kind = edge.kind == CoEdgeKind::InteriorHorizontal ? 1u : 0u;
+  const bool horizontal =
+      edge.kind == CoEdgeKind::InteriorHorizontal ||
+      (edge.kind == CoEdgeKind::SharedEmpty &&
+       std::fabs(edge.a[1] - edge.b[1]) <= std::fabs(edge.a[0] - edge.b[0]));
+  gpu.kind = horizontal ? 1u : 0u;
   gpu.source_tile = source.id.value;
   gpu.interface_slot = edge.interface_slot;
   return gpu;
@@ -165,6 +169,18 @@ std::vector<GpuCoEdge> pack_slotted_coedges(const TileGrid& grid) {
     if (packed[slot].slot != slot) {
       throw std::runtime_error("slotted co-edges are not packed in histogram_slot order");
     }
+  }
+  return packed;
+}
+
+std::vector<GpuCoEdge> pack_all_coedges(const TileGrid& grid) {
+  std::vector<GpuCoEdge> packed(std::max(grid.interface_slots, 1u));
+  if (grid.interface_slots == 0u) return packed;
+  for (const CoEdge& edge : grid.co_edges) {
+    if (edge.interface_slot >= grid.interface_slots) {
+      throw std::runtime_error("interface_slot is outside the co-edge list");
+    }
+    packed[edge.interface_slot] = pack_coedge(edge, grid);
   }
   return packed;
 }
@@ -200,6 +216,7 @@ struct VulkanPassA::Impl {
   Buffer node_buffer;
   Buffer histogram_buffer;
   Buffer slot_buffer;
+  Buffer all_buffer;
   
   Impl() {
     create_instance();
@@ -216,6 +233,7 @@ struct VulkanPassA::Impl {
     destroy_buffer(node_buffer);
     destroy_buffer(histogram_buffer);
     destroy_buffer(slot_buffer);
+    destroy_buffer(all_buffer);
     if (device) {
       timer.destroy();
       if (fence) vkDestroyFence(device, fence, nullptr);
@@ -314,7 +332,7 @@ struct VulkanPassA::Impl {
   }
 
   void create_pipeline() {
-    VkDescriptorSetLayoutBinding bindings[4]{};
+    VkDescriptorSetLayoutBinding bindings[5]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -331,10 +349,14 @@ struct VulkanPassA::Impl {
     bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[3].descriptorCount = 1;
     bindings[3].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    bindings[4].binding = 4;
+    bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[4].descriptorCount = 1;
+    bindings[4].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
     VkDescriptorSetLayoutCreateInfo layout_info{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout_info.bindingCount = 4;
+    layout_info.bindingCount = 5;
     layout_info.pBindings = bindings;
     vk_check(vkCreateDescriptorSetLayout(device, &layout_info, nullptr, &set_layout),
              "descriptor set layout failed");
@@ -362,7 +384,7 @@ struct VulkanPassA::Impl {
 
     VkDescriptorPoolSize pool_sizes[2] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
     };
     VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool_info.maxSets = 1;
@@ -432,8 +454,9 @@ struct VulkanPassA::Impl {
     VkDescriptorBufferInfo node_info{node_buffer.buffer, 0, node_buffer.size};
     VkDescriptorBufferInfo hist_info{histogram_buffer.buffer, 0, histogram_buffer.size};
     VkDescriptorBufferInfo slot_info{slot_buffer.buffer, 0, slot_buffer.size};
+    VkDescriptorBufferInfo all_info{all_buffer.buffer, 0, all_buffer.size};
 
-    VkWriteDescriptorSet writes[4]{};
+    VkWriteDescriptorSet writes[5]{};
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = descriptor_set;
     writes[0].dstBinding = 0;
@@ -458,12 +481,17 @@ struct VulkanPassA::Impl {
     writes[3].descriptorCount = 1;
     writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[3].pBufferInfo = &slot_info;
-    vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
+    writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[4].dstSet = descriptor_set;
+    writes[4].dstBinding = 4;
+    writes[4].descriptorCount = 1;
+    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[4].pBufferInfo = &all_info;
+    vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
   }
 
   std::vector<PassABin> dispatch(const PassAParams& params, const std::vector<SdfNode>& nodes,
                                  const TileGrid& grid, uint32_t histogram_bins) {
-    if (histogram_bins == 0) throw std::runtime_error("Pass A histogram needs at least one bin");
     if (params.slot_count != grid.histogram_slots) {
       throw std::runtime_error("Pass A slot_count does not match the tile grid");
     }
@@ -471,6 +499,10 @@ struct VulkanPassA::Impl {
         params.interface_count == 0u ? grid.interface_slots : params.interface_count;
     if (interface_count != grid.interface_slots) {
       throw std::runtime_error("Pass A interface_count does not match the tile grid");
+    }
+    const uint32_t expect_bins = interface_count * (interface_count + 1u);
+    if (histogram_bins == 0 || histogram_bins != expect_bins) {
+      throw std::runtime_error("Pass A histogram must be N*(N+1) interface bins");
     }
     if (params.tile_nx != grid.nx || params.tile_ny != grid.ny) {
       throw std::runtime_error("Pass A tile counts do not match the tile grid");
@@ -482,6 +514,7 @@ struct VulkanPassA::Impl {
     destroy_buffer(node_buffer);
     destroy_buffer(histogram_buffer);
     destroy_buffer(slot_buffer);
+    destroy_buffer(all_buffer);
 
     frame_buffer = create_buffer(sizeof(GpuFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     const VkDeviceSize node_bytes =
@@ -492,6 +525,9 @@ struct VulkanPassA::Impl {
     const std::vector<GpuCoEdge> coedges = pack_slotted_coedges(grid);
     slot_buffer = create_buffer(sizeof(GpuCoEdge) * coedges.size(),
                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    const std::vector<GpuCoEdge> all_edges = pack_all_coedges(grid);
+    all_buffer = create_buffer(sizeof(GpuCoEdge) * all_edges.size(),
+                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 
     GpuFrame frame{};
     frame.tank_size[0] = params.tank_size[0];
@@ -508,6 +544,7 @@ struct VulkanPassA::Impl {
     frame.slot_count = params.slot_count;
     frame.interface_count = interface_count;
     frame.alpha = params.alpha;
+    frame.empty_mode = 0;
     std::memcpy(frame_buffer.mapped, &frame, sizeof(frame));
 
     std::vector<GpuSdfNode> packed(std::max<std::size_t>(nodes.size(), 1));
@@ -515,6 +552,7 @@ struct VulkanPassA::Impl {
     std::memcpy(node_buffer.mapped, packed.data(), sizeof(GpuSdfNode) * packed.size());
     std::memset(histogram_buffer.mapped, 0, static_cast<std::size_t>(histogram_buffer.size));
     std::memcpy(slot_buffer.mapped, coedges.data(), sizeof(GpuCoEdge) * coedges.size());
+    std::memcpy(all_buffer.mapped, all_edges.data(), sizeof(GpuCoEdge) * all_edges.size());
 
     update_descriptors();
 
@@ -523,8 +561,8 @@ struct VulkanPassA::Impl {
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vk_check(vkBeginCommandBuffer(command_buffer, &begin), "begin command buffer failed");
 
-    VkBufferMemoryBarrier upload[4]{};
-    for (int i = 0; i < 4; ++i) {
+    VkBufferMemoryBarrier upload[5]{};
+    for (int i = 0; i < 5; ++i) {
       upload[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
       upload[i].srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
       upload[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -540,8 +578,10 @@ struct VulkanPassA::Impl {
     upload[2].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     upload[3].buffer = slot_buffer.buffer;
     upload[3].size = slot_buffer.size;
+    upload[4].buffer = all_buffer.buffer;
+    upload[4].size = all_buffer.size;
     vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_HOST_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 4, upload, 0,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 5, upload, 0,
                          nullptr);
 
     vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
@@ -639,8 +679,10 @@ void run_pass_a_demo() {
   if (params.slot_count == 0) {
     throw std::runtime_error("circle+box scene produced no slotted co-edges");
   }
-  const uint32_t histogram_bins = params.slot_count * (params.slot_count + 1u);
-  std::cout << "Pass A slots = " << params.slot_count << " bins = " << histogram_bins << "\n";
+  const uint32_t histogram_bins = params.interface_count * (params.interface_count + 1u);
+  std::cout << "Pass A slots = " << params.slot_count
+            << " interface = " << params.interface_count
+            << " bins = " << histogram_bins << "\n";
 
   // run gpu pass a
 
@@ -660,13 +702,17 @@ void run_pass_a_demo() {
 
   // run cpu pass a
 
-  PassAHistogram cpu_bins = hwods::build_pass_a_histogram(scene, grid, hwods::WalkConfig{
-    .k = params.k,
-    .max_steps = params.max_steps,
-    .eps = params.eps,
-    .helmholtz = true,
-    .radius_cap = params.radius_cap,
-  }, params.walks_per_bucket, params.seed);
+  PassAHistogram cpu_bins = hwods::build_pass_a_unique_interface_histogram(
+      scene, grid,
+      hwods::WalkConfig{
+          .k = params.k,
+          .max_steps = params.max_steps,
+          .eps = params.eps,
+          .helmholtz = true,
+          .radius_cap = params.radius_cap,
+          .alpha = params.alpha,
+      },
+      params.walks_per_bucket, params.seed);
 
   // calculate rmse
 
@@ -675,8 +721,8 @@ void run_pass_a_demo() {
     gpu_bins_complex[i] = Complex32{bins[i][0], bins[i][1]};
   }
   std::vector<Complex32> cpu_bins_complex(bins.size());
-  for(int i=0,id=0;i<params.slot_count;++i){
-    for(int j=0;j<params.slot_count;++j,++id){
+  for (uint32_t i = 0, id = 0; i < params.interface_count; ++i) {
+    for (uint32_t j = 0; j < params.interface_count; ++j, ++id) {
       cpu_bins_complex[id] = cpu_bins.q_at(i, j);
     }
     cpu_bins_complex[id++] = cpu_bins.b[i];

@@ -20,7 +20,7 @@ layout(std140, binding = 0) uniform Frame {
     uint slot_count; // 44 packed unique co-edges / dispatch
     uint interface_count; // 48 N; option B bins are N*(N+1)
     float alpha;    // 52 Dirichlet scale
-    uint _pad0;     // 56
+    uint empty_mode; // 56 1: representative empty tile, local sides 0..3
     uint _pad1;     // 60
 } frame;
 
@@ -55,6 +55,11 @@ struct CoEdge {
 
 layout(std430, binding = 3) readonly buffer CoEdges {
     CoEdge co_edges[];
+};
+
+// Every co-edge, including SharedEmpty. Neighbor hits store interface_slot.
+layout(std430, binding = 4) readonly buffer AllEdges {
+    CoEdge all_edges[];
 };
 
 const int kNoHit = -1;        // doesn't hit
@@ -204,8 +209,44 @@ vec2 sample_direction() {
     return vec2(cos(theta), sin(theta));
 }
 
+bool empty_side_hit(vec2 p, out int other_slot, out float tile_cap) {
+    other_slot = -1;
+    tile_cap = uintBitsToFloat(0x7F800000u);
+    vec4 source_edge_dist;
+    uvec4 source_edge_id = source_tile_distance(p, source_edge_dist);
+    for (uint i = 0; i < 4; ++i) {
+        int slot = source_slots[source_edge_id[i]];
+        if (drop_start_edge && slot == int(co_edge.interface_slot)) continue;
+        if (slot != -1 && source_edge_dist[i] < frame.eps) {
+            other_slot = slot;
+            return true;
+        }
+        tile_cap = min(tile_cap, source_edge_dist[i]);
+    }
+    return false;
+}
+
 bool walk_step(vec2 p, out vec2 to, out float radius, out float weight, out int boundary, out int other_slot) {
     other_slot = -1;
+
+    if (frame.empty_mode != 0u) {
+        float tile_cap;
+        if (empty_side_hit(p, other_slot, tile_cap)) {
+            to = p;
+            radius = 0.0;
+            weight = 1.0;
+            boundary = kNoHit;
+            return true;
+        }
+        radius = min(frame.radius_cap, tile_cap);
+        if (!step_weight(radius, weight)) return false;
+        to = p + sample_direction() * radius;
+        boundary = kNoHit;
+        int hit_side;
+        float ignored;
+        if (empty_side_hit(to, hit_side, ignored)) other_slot = hit_side;
+        return true;
+    }
 
     float dist_p;
     vec2 grad_p;
@@ -224,7 +265,7 @@ bool walk_step(vec2 p, out vec2 to, out float radius, out float weight, out int 
     uvec4 source_edge_id = source_tile_distance(p, source_edge_dist);
     for (uint i = 0; i < 4; ++i) {
         int slot = source_slots[source_edge_id[i]];
-        if (drop_start_edge && slot == co_edge.slot) continue;
+        if (drop_start_edge && slot == int(co_edge.interface_slot)) continue;
         if (slot != -1 && source_edge_dist[i] < frame.eps) {
             to = p;
             weight = 1.0;
@@ -254,10 +295,10 @@ bool walk_step(vec2 p, out vec2 to, out float radius, out float weight, out int 
     return true;
 }
 
-// Week 3: s/t are packed histogram_slot, stride = slot_count+1.
-// Option B: s/t are interface_slot, stride = interface_count+1, bins = N*(N+1).
+// s/t are interface_slot (or local sides in empty_mode). Dirichlet sits at column N.
 void update_histogram(uint s, uint t, vec2 w) {
-    uint bin = s * (frame.slot_count + 1u) + t;
+    if (s >= frame.interface_count || t > frame.interface_count) return;
+    uint bin = s * (frame.interface_count + 1u) + t;
     atomicAdd(bins[bin].x, int(round(w.x * 1e6)));
     atomicAdd(bins[bin].y, int(round(w.y * 1e6)));
 }
@@ -282,16 +323,16 @@ void main() {
     uint walk_id = id % frame.walks_per_bucket;
     if (slot >= frame.slot_count) return;
     
-    seed = mix_seed(slot, walk_id);
-
     co_edge = co_edges[slot];
-    for (int i = 0; i < frame.slot_count; ++i) {
-        if(co_edges[i].kind == 0u) {
-            if (in_source_tile(co_edges[i].a + vec2(frame.eps, frame.eps))) source_slots[0] = i;
-            else if (in_source_tile(co_edges[i].a + vec2(-frame.eps, frame.eps))) source_slots[1] = i;
+    seed = mix_seed(co_edge.slot, walk_id);
+    source_slots[0] = source_slots[1] = source_slots[2] = source_slots[3] = -1;
+    for (uint i = 0u; i < frame.interface_count; ++i) {
+        if(all_edges[i].kind == 0u) {
+            if (in_source_tile(all_edges[i].a + vec2(frame.eps, frame.eps))) source_slots[0] = int(all_edges[i].interface_slot);
+            else if (in_source_tile(all_edges[i].a + vec2(-frame.eps, frame.eps))) source_slots[1] = int(all_edges[i].interface_slot);
         } else {
-            if (in_source_tile(co_edges[i].a + vec2(frame.eps, frame.eps))) source_slots[2] = i;
-            else if (in_source_tile(co_edges[i].a + vec2(frame.eps, -frame.eps))) source_slots[3] = i;
+            if (in_source_tile(all_edges[i].a + vec2(frame.eps, frame.eps))) source_slots[2] = int(all_edges[i].interface_slot);
+            else if (in_source_tile(all_edges[i].a + vec2(frame.eps, -frame.eps))) source_slots[3] = int(all_edges[i].interface_slot);
         }
     }
 
@@ -329,12 +370,12 @@ void main() {
             }
         }
         if (other_slot != -1) {
-            update_histogram(slot, other_slot, vec2(total_weight, 0.0));
+            update_histogram(co_edge.interface_slot, uint(other_slot), vec2(total_weight, 0.0));
             break;
         }
         if (boundary == kZeroNeumann) continue;
         if (boundary == kDirichlet) {
-            update_histogram(slot, frame.slot_count, vec2(total_weight * frame.alpha * (1.0 - p.x / frame.tank_size.x), 0.0));
+            update_histogram(co_edge.interface_slot, frame.interface_count, vec2(total_weight * frame.alpha * (1.0 - p.x / frame.tank_size.x), 0.0));
             break;
         };
     }

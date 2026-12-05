@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <fstream>
@@ -32,7 +33,7 @@ struct GpuPassCFrame {
   uint32_t slot_count;
   uint32_t interface_count;
   float alpha;
-  uint32_t pad0;
+  uint32_t skip_tiles;
   uint32_t pad1;
   uint32_t pad2;
 };
@@ -136,23 +137,24 @@ GpuPassCCoEdge pack_coedge(const CoEdge& edge, const TileGrid& grid) {
   gpu.tile_max[0] = source.max[0];
   gpu.tile_max[1] = source.max[1];
   gpu.slot = edge.histogram_slot.value_or(0);
-  gpu.kind = edge.kind == CoEdgeKind::InteriorHorizontal ? 1u : 0u;
+  const bool horizontal =
+      edge.kind == CoEdgeKind::InteriorHorizontal ||
+      (edge.kind == CoEdgeKind::SharedEmpty &&
+       std::fabs(edge.a[1] - edge.b[1]) <= std::fabs(edge.a[0] - edge.b[0]));
+  gpu.kind = horizontal ? 1u : 0u;
   gpu.source_tile = source.id.value;
   gpu.interface_slot = edge.interface_slot;
   return gpu;
 }
 
-std::vector<GpuPassCCoEdge> pack_slotted_coedges(const TileGrid& grid) {
-  const uint32_t slots = grid.histogram_slots;
-  std::vector<GpuPassCCoEdge> packed(std::max(slots, 1u));
-  for (auto& rec : packed) rec.slot = 0xFFFFFFFFu;
-  if (slots == 0) return packed;
-
+std::vector<GpuPassCCoEdge> pack_all_coedges(const TileGrid& grid) {
+  std::vector<GpuPassCCoEdge> packed(std::max(grid.interface_slots, 1u));
+  if (grid.interface_slots == 0u) return packed;
   for (const CoEdge& edge : grid.co_edges) {
-    if (!edge.histogram_slot) continue;
-    const uint32_t slot = *edge.histogram_slot;
-    if (slot >= slots) throw std::runtime_error("co-edge slot is outside histogram");
-    packed[slot] = pack_coedge(edge, grid);
+    if (edge.interface_slot >= grid.interface_slots) {
+      throw std::runtime_error("interface_slot is outside the co-edge list");
+    }
+    packed[edge.interface_slot] = pack_coedge(edge, grid);
   }
   return packed;
 }
@@ -515,8 +517,8 @@ struct VulkanPassC::Impl {
     if (params.tile_nx != grid.nx || params.tile_ny != grid.ny) {
       throw std::runtime_error("Pass C tile counts do not match tile grid");
     }
-    if (u_interface.size() < params.slot_count) {
-      throw std::runtime_error("Pass C interface values shorter than slot_count");
+    if (u_interface.size() < interface_count) {
+      throw std::runtime_error("Pass C interface values shorter than interface_count");
     }
 
     vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
@@ -532,7 +534,7 @@ struct VulkanPassC::Impl {
     field_image = create_image(params.width, params.height);
     frame_buffer = create_buffer(sizeof(GpuPassCFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
 
-    const std::size_t iface_count = std::max<std::size_t>(params.slot_count, 1);
+    const std::size_t iface_count = std::max<std::size_t>(interface_count, 1u);
     interface_buffer =
         create_buffer(sizeof(Complex32) * iface_count, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 
@@ -540,7 +542,7 @@ struct VulkanPassC::Impl {
     node_buffer =
         create_buffer(sizeof(GpuPassCSdfNode) * node_count, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 
-    const std::vector<GpuPassCCoEdge> coedges = pack_slotted_coedges(grid);
+    const std::vector<GpuPassCCoEdge> coedges = pack_all_coedges(grid);
     coedge_buffer = create_buffer(sizeof(GpuPassCCoEdge) * coedges.size(),
                                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 
@@ -574,10 +576,13 @@ struct VulkanPassC::Impl {
     frame.slot_count = params.slot_count;
     frame.interface_count = interface_count;
     frame.alpha = params.alpha;
+    frame.skip_tiles = params.skip_tiles;
     std::memcpy(frame_buffer.mapped, &frame, sizeof(frame));
 
     std::vector<Complex32> iface_pad(iface_count, Complex32::zero());
-    for (std::size_t i = 0; i < params.slot_count; ++i) iface_pad[i] = u_interface[i];
+    for (std::size_t i = 0; i < interface_count && i < u_interface.size(); ++i) {
+      iface_pad[i] = u_interface[i];
+    }
     std::memcpy(interface_buffer.mapped, iface_pad.data(), sizeof(Complex32) * iface_pad.size());
 
     std::vector<GpuPassCSdfNode> packed_nodes(node_count);

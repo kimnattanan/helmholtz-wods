@@ -23,7 +23,7 @@ layout(std140, binding = 1) uniform Frame {
     uint slot_count;      // 56 packed unique co-edges
     uint interface_count; // 60 N
     float alpha;          // 64 Dirichlet scale
-    uint _pad0;           // 68
+    uint skip_tiles;      // 68 pure Walk on Stars when nonzero
     uint _pad1;           // 72
     uint _pad2;           // 76
 } frame;
@@ -287,13 +287,14 @@ void main() {
     ivec2 tile_idx = ivec2(p0.x / tile_size.x, p0.y / tile_size.y);
     tile_min = vec2(tile_idx.x * tile_size.x, tile_idx.y * tile_size.y);
     tile_max = tile_min + tile_size;
-    for (int i = 0; i < frame.slot_count; ++i) {
+    source_slots[0] = source_slots[1] = source_slots[2] = source_slots[3] = -1;
+    for (uint i = 0u; i < frame.interface_count; ++i) {
         if(co_edges[i].kind == 0u) {
-            if (in_source_tile(co_edges[i].a + vec2(frame.eps, frame.eps))) source_slots[0] = i;
-            else if (in_source_tile(co_edges[i].a + vec2(-frame.eps, frame.eps))) source_slots[1] = i;
+            if (in_source_tile(co_edges[i].a + vec2(frame.eps, frame.eps))) source_slots[0] = int(co_edges[i].interface_slot);
+            else if (in_source_tile(co_edges[i].a + vec2(-frame.eps, frame.eps))) source_slots[1] = int(co_edges[i].interface_slot);
         } else {
-            if (in_source_tile(co_edges[i].a + vec2(frame.eps, frame.eps))) source_slots[2] = i;
-            else if (in_source_tile(co_edges[i].a + vec2(frame.eps, -frame.eps))) source_slots[3] = i;
+            if (in_source_tile(co_edges[i].a + vec2(frame.eps, frame.eps))) source_slots[2] = int(co_edges[i].interface_slot);
+            else if (in_source_tile(co_edges[i].a + vec2(frame.eps, -frame.eps))) source_slots[3] = int(co_edges[i].interface_slot);
         }
     }
 
@@ -309,7 +310,7 @@ void main() {
             float weight;
             int boundary;
             int slot;
-            if (!walk_step(p, to, radius, weight, boundary, slot, touches_obstacle[tile_idx.y * frame.tile_nx + tile_idx.x] == 0u)) break;
+            if (!walk_step(p, to, radius, weight, boundary, slot, frame.skip_tiles != 0u)) break;
             total_weight *= weight;
             p = to;
             if (slot != -1) {

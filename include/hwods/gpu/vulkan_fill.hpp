@@ -8,13 +8,22 @@ struct GLFWwindow;
 
 namespace hwods {
 
-/// GLFW window + Vulkan compute fill of the swapchain.
-/// Once at startup, uploads the week-3 Pass B stub (`u = 1 - midpoint_x`) and
-/// dispatches pass_c.comp into an RG32F field. The window still presents fill.comp.
+struct VulkanFillConfig {
+  int width = 720;
+  int height = 720;
+  uint32_t walks_per_pixel = 16;
+  /// Stop after this many presented frames. 0 runs until the window closes.
+  uint32_t max_frames = 0;
+  bool circle_box = false;
+};
+
+/// GLFW window. Default scene is `make_example_scene`.
+/// Startup runs Pass A (unique + one empty tile), CPU `I − Q`, then Pass C.
+/// Later frames are Pass D phase only, unless `[` `]`, WASD, `R`, or a resize asks
+/// for Pass B/C or a local Pass A.
 class VulkanFillApp {
  public:
-  // explicit VulkanFillApp(int width = 720, int height = 720);
-  explicit VulkanFillApp(int width = 720, int height = 720);
+  explicit VulkanFillApp(VulkanFillConfig config = {});
   ~VulkanFillApp();
 
   VulkanFillApp(const VulkanFillApp&) = delete;

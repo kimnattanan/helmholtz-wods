@@ -31,6 +31,8 @@ struct PassCParams {
   /// All co-edges (`interface_slots`).
   uint32_t interface_count = 0;
   float alpha = 1.f;
+  /// 1: ignore tiles and walk to tank Dirichlet (pure Walk on Stars). Window leaves this 0.
+  uint32_t skip_tiles = 0;
 };
 
 /// Headless Pass C runner: dispatches shaders/pass_c.comp into an RG32F storage image
