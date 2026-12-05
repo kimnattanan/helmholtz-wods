@@ -30,6 +30,8 @@ ctest --test-dir build --output-on-failure
 
 ./build/hybrid-check
 
+./build/ablation-check
+
 VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json ./build/helmholtz-wods
 
 VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json ./build/helmholtz-wods --pass-a

@@ -184,11 +184,13 @@ Ablation RMSE (write measured values; leave blank until `ablation-check`):
 
 | walks/bucket | tiles | hybrid vs FDM | pure WoS vs FDM | ratio |
 |---|---|---|---|---|
-| 64 | 4×4 |  |  |  |
-| 256 | 4×4 |  |  |  |
-| 1024 | 4×4 |  |  |  |
-| 256 | 8×8 |  |  |  |
-| 256 | 16×16 |  |  |  |
+| 64 | 4×4 | 0.08586 | 0.19477 | 2.27 |
+| 256 | 4×4 | 0.08306 | 0.19477 | 2.35 |
+| 1024 | 4×4 | 0.07664 | 0.19477 | 2.54 |
+| 256 | 8×8 | 0.06073 | 0.19477 | 3.21 |
+| 256 | 16×16 | 0.07405 | 0.19477 | 2.63 |
+
+`./build/ablation-check`, Release, `make_example_scene`, field 32², 32 walks/pixel for both Pass C and pure WoS, seed 1. The 256 / 4×4 ratio is 2.345× against the 1.5× gate. Pure WoS is one field, so its RMSE is the same on every row.
 
 If the histogram gate fails, fix dest slots (`interface_slot` vs `histogram_slot`) and `Q_empty` stamping before spending time on the error overlay or 1080p.
 
