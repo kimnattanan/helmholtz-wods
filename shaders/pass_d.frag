@@ -20,13 +20,18 @@ void main() {
     vec2 uv = gl_FragCoord.xy / pc.resolution;
     ivec2 pix = ivec2(min(vec2(field_size) - vec2(1.0), floor(uv * vec2(field_size))));
     vec2 u = imageLoad(field_image, pix).rg;
-    float c = cos(pc.phase);
-    float s = sin(pc.phase);
+
+    float phase = pc.phase;
+    // float phase = pc.phase - uv.x * 2.0 * 2.0 * 3.14159265358979323846;
+    float c = cos(phase);
+    float s = sin(phase);
+    
     float height = u.x * c + u.y * s; // Re(u * e^{-iφ}) with φ=phase
     float shade = height * 0.5 + 0.5;
     int n = int(pc.plot_count + 0.5);
     if (n <= 0 || gl_FragCoord.y >= 80.0) {
         out_color = vec4(vec3(shade), 1.0);
+        // out_color = vec4(mix(vec3(13.0, 63.0, 74.0)/255.0, vec3(255, 255, 255)/255.0, shade), 1.0);
         return;
     }
 

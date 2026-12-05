@@ -733,6 +733,9 @@ struct VulkanFillApp::Impl {
   }
 
   bool obstacle_touches(std::array<float, 2> min, std::array<float, 2> max) const {
+    const std::array<float, 2> c{0.5f * (min[0] + max[0]), 0.5f * (min[1] + max[1])};
+    const float half_diag = 0.5f * std::hypot(max[0] - min[0], max[1] - min[1]);
+    if (pass_scene.obstacle_distance(c) <= half_diag) return true;
     const std::array<std::array<float, 2>, 5> samples{{
         min,
         {max[0], min[1]},
