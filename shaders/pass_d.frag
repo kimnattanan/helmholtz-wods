@@ -18,9 +18,14 @@ layout(push_constant) uniform Push {
     uint demo;
 } pc;
 
+const float plot_height = 80.0;
+
 void main() {
+    vec4 fragCoord = gl_FragCoord;
+    fragCoord.y = pc.resolution.y - fragCoord.y;
+
     ivec2 field_size = imageSize(field_image);
-    vec2 uv = gl_FragCoord.xy / pc.resolution;
+    vec2 uv = fragCoord.xy / pc.resolution;
     ivec2 pix = ivec2(min(vec2(field_size) - vec2(1.0), floor(uv * vec2(field_size))));
     vec2 u = imageLoad(field_image, pix).rg;
 
@@ -36,7 +41,7 @@ void main() {
     float height = u.x * c + u.y * s; // Re(u * e^{-iφ}) with φ=phase
     float shade = height * 0.5 + 0.5;
     int n = int(pc.plot_count + 0.5);
-    if (n <= 0 || gl_FragCoord.y >= 80.0) {
+    if (n <= 0 || fragCoord.y >= plot_height) {
         out_color = vec4(vec3(shade), 1.0);
         
         if (pc.demo != 0u) {
@@ -52,9 +57,9 @@ void main() {
         max_rmse = max(max_rmse, max(rows[i].y, rows[i].z));
     }
     float bucket_w = pc.resolution.x / float(n);
-    int bucket = clamp(int(gl_FragCoord.x / bucket_w), 0, n - 1);
-    float local = fract(gl_FragCoord.x / bucket_w);
-    float y_n = gl_FragCoord.y / 80.0;
+    int bucket = clamp(int(fragCoord.x / bucket_w), 0, n - 1);
+    float local = fract(fragCoord.x / bucket_w);
+    float y_n = fragCoord.y / plot_height;
     float series = local < 0.5 ? rows[bucket].y : rows[bucket].z;
     float bar = series / max_rmse;
     vec3 bg = vec3(0.08, 0.09, 0.11);

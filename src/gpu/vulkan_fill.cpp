@@ -2103,8 +2103,8 @@ struct VulkanFillApp::Impl {
     if (key_edge(GLFW_KEY_R)) reset_scene();
     if (key_edge(GLFW_KEY_A)) move_box(-0.02f, 0.f);
     if (key_edge(GLFW_KEY_D)) move_box(0.02f, 0.f);
-    if (key_edge(GLFW_KEY_S)) move_box(0.f, 0.02f);
-    if (key_edge(GLFW_KEY_W)) move_box(0.f, -0.02f);
+    if (key_edge(GLFW_KEY_W)) move_box(0.f, 0.02f);
+    if (key_edge(GLFW_KEY_S)) move_box(0.f, -0.02f);
   }
 
   void draw_frame() {
