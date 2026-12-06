@@ -49,7 +49,7 @@
 
 <div align="center">
   <a href="https://github.com/kimnattanan/helmholtz-wods">
-    <img src="images/screenshot.gif" alt="Screenshot" width="400" height="200">
+    <img src="images/screenshot.gif" alt="Screenshot" width="640" height="320">
   </a>
 </div>
 
