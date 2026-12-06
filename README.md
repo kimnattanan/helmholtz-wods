@@ -186,7 +186,7 @@ Distributed under the MIT License. See [`LICENSE`](LICENSE) for the text. GLFW, 
 * [Walk on Decomposed Subdomains](https://clementjambon.github.io/wods/index.html) — project page for Jambon et al., *Walk on Decomposed Subdomains*, ACM Transactions on Graphics (SIGGRAPH) 2026. [doi:10.1145/3811340](https://doi.org/10.1145/3811340)
 * Sawhney, Miller, Gkioulekas, and Crane, *Walk on Stars: A Grid-Free Monte Carlo Method for PDEs with Neumann Boundary Conditions*, ACM Transactions on Graphics 2023. [doi:10.1145/3592398](https://doi.org/10.1145/3592398)
 * [Img Shields](https://shields.io)
-* Assistant sessions are listed in [`AI-use-log.md`](AI-use-log.md).
+* Assistant sessions are listed in [`docs/AI-use-log.md`](docs/AI-use-log.md).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

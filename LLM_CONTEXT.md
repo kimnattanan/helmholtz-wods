@@ -81,7 +81,7 @@ All report numbers from **team runs**.
 
 ```
 LLM_CONTEXT.md
-AI-use-log.md
+docs/AI-use-log.md
 README.md
 CMakeLists.txt              ← GLFW + Vulkan; compiles GLSL→SPIR-V
 include/hwods/algo/         ← SDF, tiles, WoS, J₀
@@ -126,7 +126,7 @@ Instance: **portability enumeration**. Device: **portability_subset**.
 
 - AI may help: Vulkan/GLFW/CMake boilerplate, draft shaders, report prose.
 - Team must explain: WoS, `1/J₀(kr)`, `I−Q`, RMSE.
-- Log every AI session in `AI-use-log.md`.
+- Log every AI session in `docs/AI-use-log.md`.
 - Hand-authored SDFs only. Cite WoDS 2026 + Walk on Stars 2023. Keep GLFW/Vulkan licenses.
 
 ---
@@ -156,5 +156,5 @@ Same as proposal: shrink tiles/`k` for J₀ blow-up; SDF shrink+resample for non
 
 - [ ] Still 2D Helmholtz + WoDS hybrid?
 - [ ] Pass names unchanged?
-- [ ] `AI-use-log.md` updated?
+- [ ] `docs/AI-use-log.md` updated?
 - [ ] Build/test commands mentioned?

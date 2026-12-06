@@ -308,7 +308,7 @@ bool in_source_tile(vec2 p){
 }
 
 uint mix_seed(uint slot, uint walk_index) {
-  uint s = frame.seed + slot;             // 1. bucket seed from plan-w3.md ("seed0 + slot")
+  uint s = frame.seed + slot;        // 1. bucket seed
   s = s * 1664525u + 1013904223u;    // 2. mix slot so (slot=0, walk=1) != (slot=1, walk=0)
   s += walk_index;                   // 3. offset by walk_index inside the bucket
   s = s * 1664525u + 1013904223u;    // 4. extra LCG mix #1

@@ -126,7 +126,7 @@ export VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json
 
 **Checks.** `ctest`, `laplace-check`, `helmholtz-check`, `hybrid-check` (week-3 circle+box), `hybrid-check --scene example`, `ablation-check`. Say what a pass looks like: Laplace within 1% of `u = 1 − x`, GPU vs CPU relative RMSE ≤ `1e-2`, ablation ratio ≥ 1.5 at 256 walks/bucket and `4×4`.
 
-**Credits.** Cite Jambon et al., *Walk on Decomposed Subdomains*, ACM TOG / SIGGRAPH 2026, doi:10.1145/3811340, and Walk on Stars 2023. Both authors, with the roles in `LLM_CONTEXT.md`. Point at `AI-use-log.md`. State that every SDF is hand-written and every reported number comes from `docs/freeze-w5.txt`.
+**Credits.** Cite Jambon et al., *Walk on Decomposed Subdomains*, ACM TOG / SIGGRAPH 2026, doi:10.1145/3811340, and Walk on Stars 2023. Both authors, with the roles in `LLM_CONTEXT.md`. Point at `docs/AI-use-log.md`. State that every SDF is hand-written and every reported number comes from `docs/freeze-w5.txt`.
 
 **Third-party.** A short `THIRD_PARTY_NOTICES.md`: GLFW (Zlib), Vulkan-Headers and Vulkan-Loader (Apache-2.0), MoltenVK (Apache-2.0), glslang (Khronos license). These are Homebrew packages, not vendored. Add both legal names to the MIT copyright line.
 
@@ -163,7 +163,7 @@ Page budget:
 | 1.5 | Results, copied from the freeze log. Laplace gate. GPU vs CPU histogram and Pass C. RMSE table. Mean steps. `\|∂n u\| / range(u)` on the bitten circle, the box, and the rounded box. |
 | 1.0 | Ablations: walks/bucket `{64, 256, 1024}` and tile res `{4, 8, 16}` at fixed `k = 2`. Failure: the 16×16 row if it is still worse than 8×8. Describe only a cause the team can defend from the log; otherwise call it an observed non-monotonicity. |
 | 0.5 | Performance. The 720² / 1 walk before/after column, then the 1080p / 4 walk timing point. Pass C is the bottleneck. Say which cells are timestamp and which are fence (`pass-b`, and `cpu-queue` if a query was rejected). |
-| 0.5 | Limitations and ethics. Real Dirichlet is a standing wave. RenderDoc did not capture MoltenVK here. Validation warnings, if any. AI-use summary with a pointer to `AI-use-log.md`. |
+| 0.5 | Limitations and ethics. Real Dirichlet is a standing wave. RenderDoc did not capture MoltenVK here. Validation warnings, if any. AI-use summary with a pointer to `docs/AI-use-log.md`. |
 
 Optional bonus, same sections, `\documentclass[manuscript,nonacm]{acmart}`, held to 4 pages. Same numbers. No new experiments.
 
