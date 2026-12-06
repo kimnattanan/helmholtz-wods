@@ -192,24 +192,24 @@ Distributed under the MIT License. See [`LICENSE`](LICENSE) for the text. GLFW, 
 
 
 
-[contributors-shield]: https://img.shields.io/github/contributors/kimnattanan/helmholtz-wods.svg?style=for-the-badge
+[contributors-shield]: https://img.shields.io/github/contributors/kimnattanan/helmholtz-wods.svg
 [contributors-url]: https://github.com/kimnattanan/helmholtz-wods/graphs/contributors
-[forks-shield]: https://img.shields.io/github/forks/kimnattanan/helmholtz-wods.svg?style=for-the-badge
+[forks-shield]: https://img.shields.io/github/forks/kimnattanan/helmholtz-wods.svg
 [forks-url]: https://github.com/kimnattanan/helmholtz-wods/network/members
-[stars-shield]: https://img.shields.io/github/stars/kimnattanan/helmholtz-wods.svg?style=for-the-badge
+[stars-shield]: https://img.shields.io/github/stars/kimnattanan/helmholtz-wods.svg
 [stars-url]: https://github.com/kimnattanan/helmholtz-wods/stargazers
-[issues-shield]: https://img.shields.io/github/issues/kimnattanan/helmholtz-wods.svg?style=for-the-badge
+[issues-shield]: https://img.shields.io/github/issues/kimnattanan/helmholtz-wods.svg
 [issues-url]: https://github.com/kimnattanan/helmholtz-wods/issues
-[license-shield]: https://img.shields.io/github/license/kimnattanan/helmholtz-wods.svg?style=for-the-badge
+[license-shield]: https://img.shields.io/github/license/kimnattanan/helmholtz-wods.svg
 [license-url]: https://github.com/kimnattanan/helmholtz-wods/blob/main/LICENSE
 [repo-url]: https://github.com/kimnattanan/helmholtz-wods
-[C++]: https://img.shields.io/badge/C%2B%2B-00599C?style=for-the-badge&logo=cplusplus&logoColor=white
+[C++]: https://img.shields.io/badge/C%2B%2B-00599C?logo=cplusplus&logoColor=white
 [C++-url]: https://isocpp.org/
-[CMake]: https://img.shields.io/badge/CMake-064F8C?style=for-the-badge&logo=cmake&logoColor=white
+[CMake]: https://img.shields.io/badge/CMake-064F8C?logo=cmake&logoColor=white
 [CMake-url]: https://cmake.org/
-[Vulkan]: https://img.shields.io/badge/Vulkan-AC162C?style=for-the-badge&logo=vulkan&logoColor=white
+[Vulkan]: https://img.shields.io/badge/Vulkan-AC162C?logo=vulkan&logoColor=white
 [Vulkan-url]: https://www.vulkan.org/
-[MoltenVK]: https://img.shields.io/badge/MoltenVK-1.4.2-000000?style=for-the-badge
+[MoltenVK]: https://img.shields.io/badge/MoltenVK-1.4.2-000000
 [MoltenVK-url]: https://github.com/KhronosGroup/MoltenVK
-[GLFW]: https://img.shields.io/badge/GLFW-3.5.1-7B68EE?style=for-the-badge
+[GLFW]: https://img.shields.io/badge/GLFW-3.5.1-7B68EE
 [GLFW-url]: https://www.glfw.org/
