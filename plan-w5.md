@@ -189,7 +189,7 @@ The GIF is recorded from the same binary as the freeze. Host the video outside t
 
 ## Video
 
-รวินท์ records the window on the M5. No stock footage. On-screen labels carry the claim so the 30 s cut stands alone.
+ณัฐนันท์ records the window on the M5. No stock footage. On-screen labels carry the claim so the 30 s cut stands alone.
 
 **60–90 s**
 
@@ -211,13 +211,13 @@ Run the tagged binary. Have `docs/freeze-w5.txt` open in case a number is asked.
 | Time | Who | What |
 |---|---|---|
 | 0:00 | both | One sentence: hybrid relative RMSE vs FDM is lower than pure Walk on Stars by the freeze ratio, at equal walks per pixel. |
-| 0:30 | ณัฐนันท์ | Tank, SDF, zero-Neumann, no mesh. What was cut from the paper. |
-| 2:00 | รวินท์ | Pass A–D on one slide. Where the histogram, `I − Q`, and the field image live. |
-| 3:30 | รวินท์ | Live window. Phase with A/B idle. Point at all three bodies. |
-| 5:00 | ณัฐนันท์ | `[` `]`, then WASD. Read the `passes=` line. |
-| 6:30 | ณัฐนันท์ | Error strip tied to the freeze table. Define the ratio in one sentence. |
-| 8:00 | รวินท์ | Millisecond table. 720² before/after, then why the 1080p Pass C cell is larger. |
-| 9:00 | ณัฐนันท์ | The 16×16 row, the standing wave, and the missing RenderDoc capture. |
+| 0:30 | รวินท์ | Tank, SDF, zero-Neumann, no mesh. What was cut from the paper. |
+| 2:00 | ณัฐนันท์ | Pass A–D on one slide. Where the histogram, `I − Q`, and the field image live. |
+| 3:30 | ณัฐนันท์ | Live window. Phase with A/B idle. Point at all three bodies. |
+| 5:00 | รวินท์ | `[` `]`, then WASD. Read the `passes=` line. |
+| 6:30 | รวินท์ | Error strip tied to the freeze table. Define the ratio in one sentence. |
+| 8:00 | ณัฐนันท์ | Millisecond table. 720² before/after, then why the 1080p Pass C cell is larger. |
+| 9:00 | รวินท์ | The 16×16 row, the standing wave, and the missing RenderDoc capture. |
 | 9:40 | both | Who owns which part. |
 
 Questions either person should answer without notes:

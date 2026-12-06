@@ -36,9 +36,12 @@ int main(int argc, char** argv) {
         if (config.tiles < 1) throw std::runtime_error("--tiles must be >= 1");
       } else if (arg == "--demo") {
         config.demo = true;
+      } else if (arg == "--validate") {
+        config.validate = true;
       } else if (arg == "--help") {
         std::cout << "Usage: helmholtz-wods [--pass-a] [--res 1080] [--walks-c 4] "
-                     "[--frames N] [--scene example|circle-box] [--tiles 4] [--demo]\n";
+                     "[--frames N] [--scene example|circle-box] [--tiles 4] [--demo] "
+                     "[--validate]\n";
         return 0;
       } else {
         throw std::runtime_error("unknown argument " + arg);

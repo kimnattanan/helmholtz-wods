@@ -299,11 +299,13 @@ void main() {
     }
 
     vec2 accum = vec2(0.0);
+    uint completed = 0u;
     for(uint w_id = 0u; w_id < frame.walks_per_pixel; ++w_id) {
         seed = mix_seed(pix, w_id);
         vec2 p = p0;
         float total_weight = 1.0;
         vec2 result = vec2(0.0);
+        bool exited = false;
         for (uint i = 0; i < frame.max_steps; ++i) {
             vec2 to;
             float radius;
@@ -315,17 +317,22 @@ void main() {
             p = to;
             if (slot != -1) {
                 result = total_weight * u_interface[slot];
+                exited = true;
                 break;
             }
             if (boundary == kZeroNeumann) continue;
             if (boundary == kDirichlet) {
                 result = vec2(total_weight * frame.alpha * (1.0 - p.x / frame.tank_size.x), 0.0);
+                exited = true;
                 break;
-            };
+            }
         }
-        accum += result;
+        if (exited) {
+            accum += result;
+            completed += 1u;
+        }
     }
-    
-    accum /= float(frame.walks_per_pixel);
+
+    if (completed > 0u) accum /= float(completed);
     imageStore(field_image, pix, vec4(accum.xy, 0.0, 1.0));
 }

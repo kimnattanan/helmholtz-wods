@@ -44,10 +44,27 @@ struct PassDPush {
 static_assert(sizeof(PassDPush) == 20, "Pass D push constant must be 20 bytes");
 static_assert(offsetof(PassDPush, demo) == 16, "Pass D demo follows plot_count");
 
-VKAPI_ATTR VkBool32 VKAPI_CALL ignore_messenger(VkDebugUtilsMessageSeverityFlagBitsEXT,
-                                                VkDebugUtilsMessageTypeFlagsEXT,
-                                                const VkDebugUtilsMessengerCallbackDataEXT*,
-                                                void*) {
+const char* validation_severity(VkDebugUtilsMessageSeverityFlagBitsEXT severity) {
+  if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) return "ERROR";
+  if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) return "WARNING";
+  if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT) return "INFO";
+  return "VERBOSE";
+}
+
+VKAPI_ATTR VkBool32 VKAPI_CALL validation_messenger(
+    VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
+    const VkDebugUtilsMessengerCallbackDataEXT* data, void*) {
+  const char* id = (data && data->pMessageIdName && data->pMessageIdName[0] != '\0')
+                       ? data->pMessageIdName
+                       : nullptr;
+  const char* text = (data && data->pMessage) ? data->pMessage : "";
+  std::cerr << "validation " << validation_severity(severity) << " ";
+  if (id) {
+    std::cerr << id;
+  } else if (data) {
+    std::cerr << data->messageIdNumber;
+  }
+  std::cerr << " " << text << std::endl;
   return VK_FALSE;
 }
 
@@ -225,6 +242,7 @@ void image_barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout old_layout,
 struct VulkanFillApp::Impl {
   GLFWwindow* window = nullptr;
   VkInstance instance = VK_NULL_HANDLE;
+  VkDebugUtilsMessengerEXT debug_messenger = VK_NULL_HANDLE;
   VkSurfaceKHR surface = VK_NULL_HANDLE;
   VkPhysicalDevice physical = VK_NULL_HANDLE;
   VkDevice device = VK_NULL_HANDLE;
@@ -398,6 +416,12 @@ struct VulkanFillApp::Impl {
       vkDestroyDevice(device, nullptr);
     }
     if (surface) vkDestroySurfaceKHR(instance, surface, nullptr);
+    if (debug_messenger) {
+      auto destroy_messenger = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+          vkGetInstanceProcAddr(instance, "vkDestroyDebugUtilsMessengerEXT"));
+      if (destroy_messenger) destroy_messenger(instance, debug_messenger, nullptr);
+      debug_messenger = VK_NULL_HANDLE;
+    }
     if (instance) vkDestroyInstance(instance, nullptr);
     if (window) glfwDestroyWindow(window);
     glfwTerminate();
@@ -417,16 +441,84 @@ struct VulkanFillApp::Impl {
     exts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
     exts.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
 
+    constexpr const char* validation_layer = "VK_LAYER_KHRONOS_validation";
+    VkDebugUtilsMessengerCreateInfoEXT messenger_ci{
+        VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    VkValidationFeatureEnableEXT validation_enables[] = {
+        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT,
+    };
+    VkValidationFeaturesEXT validation_features{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
+    const char* enabled_layers[] = {validation_layer};
+
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &app;
+    ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+
+    if (config.validate) {
+      uint32_t layer_count = 0;
+      if (vkEnumerateInstanceLayerProperties(&layer_count, nullptr) != VK_SUCCESS) {
+        throw std::runtime_error("vkEnumerateInstanceLayerProperties failed");
+      }
+      std::vector<VkLayerProperties> layers(layer_count);
+      if (layer_count > 0 &&
+          vkEnumerateInstanceLayerProperties(&layer_count, layers.data()) != VK_SUCCESS) {
+        throw std::runtime_error("vkEnumerateInstanceLayerProperties failed");
+      }
+      const bool have_layer =
+          std::any_of(layers.begin(), layers.end(), [&](const VkLayerProperties& layer) {
+            return std::strcmp(layer.layerName, validation_layer) == 0;
+          });
+      if (!have_layer) {
+        throw std::runtime_error(
+            std::string(validation_layer) +
+            " is not in the instance layer list. Install vulkan-validationlayers and retry.");
+      }
+
+      const auto has_ext = [&](const char* name) {
+        return std::any_of(exts.begin(), exts.end(), [&](const char* ext) {
+          return std::strcmp(ext, name) == 0;
+        });
+      };
+      if (!has_ext(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
+        exts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+      }
+
+      messenger_ci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT |
+                                     VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                                     VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+      messenger_ci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                                 VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                                 VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+      messenger_ci.pfnUserCallback = validation_messenger;
+
+      validation_features.enabledValidationFeatureCount = 1;
+      validation_features.pEnabledValidationFeatures = validation_enables;
+      validation_features.pNext = &messenger_ci;
+
+      ci.enabledLayerCount = 1;
+      ci.ppEnabledLayerNames = enabled_layers;
+      ci.pNext = &validation_features;
+    }
+
     ci.enabledExtensionCount = static_cast<uint32_t>(exts.size());
     ci.ppEnabledExtensionNames = exts.data();
-    ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
 
     if (vkCreateInstance(&ci, nullptr, &instance) != VK_SUCCESS) {
       throw std::runtime_error("vkCreateInstance failed — check MoltenVK / libvulkan");
     }
-    (void)ignore_messenger;
+
+    if (config.validate) {
+      auto create_messenger = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+          vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT"));
+      if (!create_messenger ||
+          create_messenger(instance, &messenger_ci, nullptr, &debug_messenger) != VK_SUCCESS) {
+        vkDestroyInstance(instance, nullptr);
+        instance = VK_NULL_HANDLE;
+        throw std::runtime_error("vkCreateDebugUtilsMessengerEXT failed");
+      }
+      std::cout << "validation layer " << validation_layer
+                << ", synchronization validation on\n";
+    }
   }
 
   void pick_device() {

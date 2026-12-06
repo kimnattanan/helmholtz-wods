@@ -19,6 +19,9 @@ struct VulkanFillConfig {
   /// Pass D demo shading. 1 enables the moving phase and the color mix.
   bool demo = false;
   bool circle_box = false;
+  /// Enable `VK_LAYER_KHRONOS_validation` and the debug-utils messenger.
+  /// Off by default so timing runs stay layer-off.
+  bool validate = false;
 };
 
 /// GLFW window. Default scene is `make_example_scene`.

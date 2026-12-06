@@ -6,6 +6,7 @@
 #include "hwods/eval/fdm.hpp"
 #include "hwods/eval/rmse.hpp"
 #include "hwods/gpu/vulkan_pass_a.hpp"
+#include "hwods/gpu/vulkan_pass_c.hpp"
 
 #include <algorithm>
 #include <array>
@@ -31,7 +32,7 @@ void print_usage(const char* prog) {
             << "  --seed <S>          base uint32 seed (default: 1)\n"
             << "  --k <K>             wavenumber k (default: 2.0)\n"
             << "  --alpha <A>         Dirichlet scale alpha (default: 1.0)\n"
-            << "  --cpu-only          skip GPU Vulkan Pass A check\n"
+            << "  --cpu-only          skip GPU Vulkan Pass A and Pass C checks\n"
             << "  --help              show this help\n";
 }
 
@@ -215,7 +216,41 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // 4. CPU Pass C (all water pixels tile-capped using shared empty operator — no fallback)
+  // 4. GPU Pass C field from the same interface values, walks, and seed as the CPU field.
+  std::vector<hwods::Complex32> gpu_field;
+  bool gpu_c_ran = false;
+  float field_rmse = -1.f;
+  if (!cpu_only) {
+    try {
+      hwods::PassCParams c_params;
+      c_params.tank_size = tank;
+      c_params.width = res;
+      c_params.height = res;
+      c_params.k = cfg.k;
+      c_params.eps = cfg.eps;
+      c_params.max_steps = cfg.max_steps;
+      c_params.walks_per_pixel = pass_c_walks;
+      c_params.seed = seed;
+      c_params.radius_cap = cfg.radius_cap;
+      c_params.tile_nx = kTileNx;
+      c_params.tile_ny = kTileNy;
+      c_params.slot_count = grid.histogram_slots;
+      c_params.interface_count = grid.interface_slots;
+      c_params.alpha = cfg.alpha;
+      c_params.skip_tiles = 0;
+
+      hwods::VulkanPassC pass_c;
+      gpu_field = pass_c.dispatch(c_params, scene.obstacles, grid, pass_b.interface_values);
+      gpu_c_ran = true;
+    } catch (const std::exception& e) {
+      std::cerr << "GPU Pass C error: " << e.what() << "\n";
+      std::cerr << "Hint: set VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json "
+                   "or re-run with --cpu-only.\n";
+      return 1;
+    }
+  }
+
+  // 5. CPU Pass C (all water pixels tile-capped using shared empty operator — no fallback)
   const auto cpu_c_t0 = std::chrono::steady_clock::now();
   const hwods::PassCField cpu_field = hwods::evaluate_pass_c_field(
       scene, grid, pass_b.interface_values, res, res, cfg, pass_c_walks, seed);
@@ -223,7 +258,7 @@ int main(int argc, char** argv) {
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cpu_c_t0)
           .count();
 
-  // 5. FDM reference
+  // 6. FDM reference
   auto fdm_grid = hwods::FdmGrid::zeros(res, res, tank, cfg.k, cfg.alpha);
   hwods::solve_helmholtz_fdm(fdm_grid, &scene);
 
@@ -250,7 +285,33 @@ int main(int argc, char** argv) {
   }
   const float hybrid_vs_fdm_rmse = hwods::relative_rmse_complex(hybrid_water, fdm_water);
 
-  // 6. Zero-Neumann normal derivative |dn u| / range(u)
+  if (gpu_c_ran) {
+    if (gpu_field.size() != cpu_field.values.size()) {
+      std::cerr << "FAIL: GPU Pass C field size does not match the CPU field.\n";
+      return 1;
+    }
+    std::vector<hwods::Complex32> gpu_water;
+    std::vector<hwods::Complex32> cpu_water;
+    const float hx_c = tank[0] / static_cast<float>(res);
+    const float hy_c = tank[1] / static_cast<float>(res);
+    for (uint32_t j = 0; j < res; ++j) {
+      const float y = (static_cast<float>(j) + 0.5f) * hy_c;
+      for (uint32_t i = 0; i < res; ++i) {
+        const float x = (static_cast<float>(i) + 0.5f) * hx_c;
+        if (!scene.obstacles.empty() && scene.obstacle_distance({x, y}) < cfg.eps) continue;
+        gpu_water.push_back(gpu_field[cpu_field.idx(i, j)]);
+        cpu_water.push_back(cpu_field.values[cpu_field.idx(i, j)]);
+      }
+    }
+    if (cpu_water.empty()) {
+      std::cerr << "FAIL: GPU vs CPU Pass C has no water cells.\n";
+      return 1;
+    }
+    field_rmse = hwods::relative_rmse_complex(gpu_water, cpu_water);
+    if (field_rmse > kGateRmse) gate_failed = true;
+  }
+
+  // 7. Zero-Neumann normal derivative |dn u| / range(u)
   constexpr float delta = 0.015f;
   constexpr uint32_t dn_walks = 256;
   std::vector<float> all_dns;
@@ -297,6 +358,12 @@ int main(int argc, char** argv) {
               << (hist_rmse <= kGateRmse ? "  [PASS <= 1e-2]\n" : "  [FAIL > 1e-2]\n");
   } else {
     std::cout << "  GPU Pass A check                      = skipped (--cpu-only)\n";
+  }
+  if (gpu_c_ran) {
+    std::cout << "  GPU vs CPU Pass C field rel. RMSE     = " << field_rmse
+              << (field_rmse <= kGateRmse ? "  [PASS <= 1e-2]\n" : "  [FAIL > 1e-2]\n");
+  } else {
+    std::cout << "  GPU Pass C check                      = skipped (--cpu-only)\n";
   }
   std::cout << "  CPU Hybrid vs FDM rel. RMSE           = " << hybrid_vs_fdm_rmse
             << " (" << hybrid_water.size() << " water cells)\n";
