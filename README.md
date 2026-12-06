@@ -13,8 +13,7 @@
     2D Helmholtz wave height in a tank, solved with Walk on Decomposed Subdomains.
     <br />
     <br />
-    <!-- Placeholder. Replace with the GitHub Pages URL. -->
-    <a href="#">View Demo</a>
+    <a href="https://kimnattanan.github.io/helmholtz-wods/">View Demo</a>
   </p>
 </div>
 
@@ -134,7 +133,7 @@ The scene drawn by `make_example_scene`:
 
 Press `[` and `]` to change the Dirichlet amplitude, WASD to move the box, and `R` to reset the scene.
 
-`--demo` turns on Pass D demo shading (moving phase and the color mix). It stays off unless the flag is present. The **View Demo** link in the header is a placeholder until the GitHub Pages site is published.
+`--demo` turns on Pass D demo shading (moving phase and the color mix). It stays off unless the flag is present. The **View Demo** link in the header opens the GitHub Pages project page (`docs/index.html`).
 
 ```sh
 ./build/helmholtz-wods --help

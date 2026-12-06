@@ -1,0 +1,345 @@
+\documentclass[sigconf,nonacm]{acmart}
+
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{subcaption}
+\usepackage{xurl}
+\urlstyle{tt}
+
+% Prevent narrow two-column lines from ever spilling into the gutter
+\sloppy
+\emergencystretch=4em
+
+\begin{document}
+
+\title{Mesh-Free 2D Helmholtz Wave Height via Walk on Decomposed Subdomains}
+
+\author{Ravint Kosol}
+\affiliation{%
+  \institution{Chulalongkorn University (ID: 6832191421)}
+  \city{Bangkok}
+  \country{Thailand}
+}
+
+\author{Nattanan Jeungtanasirikul}
+\affiliation{%
+  \institution{Chulalongkorn University (ID: 6832067321)}
+  \city{Bangkok}
+  \country{Thailand}
+}
+
+\begin{abstract}
+We present \path{helmholtz-wods}, a GPU-accelerated 2D Helmholtz solver for wave height in a rectangular water tank containing arbitrary static signed-distance-field (SDF) obstacles with zero-Neumann reflection boundaries. Following Walk on Decomposed Subdomains (WoDS)~\cite{jambon2026wods} and Walk on Stars (WoSt)~\cite{sawhney2023wost}, our implementation avoids volume meshing and avoids hard-coding obstacle shapes or counts in shaders. The domain is tiled into regular subdomains; a Vulkan compute pass (Pass~A) estimates inter-tile transport operators using weighted Walk on Stars with a shared operator reused across all empty tiles, a CPU pass (Pass~B) solves the compact complex interface system $(I - Q)u = b$, a compute pass (Pass~C) fills a complex \path{RG32F} field using short tile-capped walks, and a graphics pass (Pass~D) animates wave height via phase rotation $\operatorname{Re}(u \cdot e^{-i\varphi})$ without re-solving Pass~A or~B. On an Apple~M5 running Vulkan~1.2 over MoltenVK~1.4.2, our hybrid solver achieves \textbf{2.35$\times$} (\texttt{2.345$\times$}) lower relative RMSE against a finite-difference (FDM) reference than pure Walk on Stars at an equal 32~walks/pixel budget (\texttt{0.08306} vs.\ \texttt{0.19477}, exceeding our \texttt{1.5$\times$} target), reaches \textbf{3.21$\times$} on an $8\times 8$ tile grid, matches its CPU reference to \texttt{0.00000} relative RMSE, and reduces Pass~C latency at $720^2$, 1~walk/pixel from \texttt{39.517~ms} to \texttt{11.392~ms} via empty-tile capping.
+\end{abstract}
+
+\maketitle
+
+%% ============================================================================
+\section{Problem and Scope}
+\label{sec:problem}
+%% ============================================================================
+
+We solve the 2D complex Helmholtz equation
+\begin{equation}
+  (\Delta + k^2) u(x,y) = 0 \quad \text{in } \Omega_w \subset [0,W]\times[0,H],
+\end{equation}
+for wave number $k = 2$ inside a unit rectangular tank ($W = H = 1$) punctured by arbitrary static obstacles represented as constructive solid geometry (CSG) over hand-authored SDF primitives (circles, boxes, and rounded boxes combined via union, intersection, and difference). Every obstacle boundary enforces a homogeneous zero-Neumann condition $\partial_n u = 0$, while the outer tank walls enforce a real Dirichlet ramp $g(x,y) = \alpha (1 - x/W)$ (giving the analytical empty-tank Laplace solution $u^*(x,y) = 1 - x$ at $k = 0, \alpha = 1$). Because all obstacle geometry is evaluated directly from an SDF buffer on both CPU and GPU, the solver requires no volume mesh and does not bake obstacle shapes or counts into GLSL shaders.
+
+\paragraph{Kept vs.\ cut from WoDS 2026.}
+From Jambon et al.~\cite{jambon2026wods}, we retain: (i)~regular rectangular subdomain tiling and global linear interface coupling $(I - Q)u = b$; (ii)~Walk on Stars~\cite{sawhney2023wost} on zero-Neumann SDF boundaries; (iii)~reusing a single shared empty-tile operator across all obstacle-free subdomains; and (iv)~local dirty re-estimation when an obstacle moves and Pass~B-only updates when Dirichlet amplitude $\alpha$ changes. We intentionally cut 3D domains, city-scale non-rectangular tiles, mesh representations, nonzero Neumann/Robin or volumetric sources, per-frame obstacle motion, and complex traveling-wave Dirichlet forcing (which requires complex Dirichlet support in both the solver and FDM reference).
+
+%% ============================================================================
+\section{Method}
+\label{sec:method}
+%% ============================================================================
+
+Figure~\ref{fig:pipeline} summarizes our four-pass C++20 / Vulkan~1.2 pipeline (names fixed as Pass~A--D), and Figure~\ref{fig:scene} shows the default evaluation scene (\path{make_example_scene}) alongside its Pass~D wave height rendering.
+
+\begin{figure*}[t]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+    pass/.style={draw=black!75, rounded corners=4pt, thick, align=center,
+                 minimum width=3.45cm, minimum height=1.55cm, font=\footnotesize},
+    res/.style={draw=black!50, rounded corners=2.5pt, fill=black!4, align=center,
+                font=\scriptsize\ttfamily, minimum width=3.15cm, minimum height=0.62cm, inner sep=3pt},
+    buf/.style={draw=black!65, rounded corners=2.5pt, fill=white, align=center,
+                font=\scriptsize\ttfamily, minimum width=3.2cm, minimum height=0.58cm, inner sep=3pt},
+    arr/.style={-{Stealth[length=2.3mm]}, thick, draw=black!85},
+    darr/.style={-{Stealth[length=1.8mm]}, dashed, draw=black!55}
+  ]
+    % Four fixed passes spaced cleanly at x = 0, 4.4, 8.8, 13.2
+    \node[pass, fill=teal!10]   (A) at (0,    0) {\textbf{Pass A (GPU Compute)}\\ \texttt{pass\_a.comp}\\ WoS $\times 1/J_0(kr)$ on unique\\ co-edges + 1 empty tile};
+    \node[pass, fill=orange!12] (B) at (4.4,  0) {\textbf{Pass B (CPU Solve)}\\ \texttt{solve\_pass\_b()}\\ Stamp $Q_{\text{empty}}$ \& solve\\ $(I - Q)u = b$};
+    \node[pass, fill=teal!10]   (C) at (8.8,  0) {\textbf{Pass C (GPU Compute)}\\ \texttt{pass\_c.comp}\\ Short tile-capped walks\\ per water pixel};
+    \node[pass, fill=green!10]  (D) at (13.2, 0) {\textbf{Pass D (GPU Present)}\\ \texttt{pass\_d.\{vert,frag\}}\\ $\operatorname{Re}(u \cdot e^{-i\varphi})$ + error strip\\ (A/B/C idle)};
+
+    % Top read-only resources aligned directly above the 4 columns (zero overlap)
+    \node[res] (sdf)   at (0,    2.05) {SdfNodes SSBO (b1/b3)};
+    \node[res] (edges) at (4.4,  2.05) {CoEdges / AllEdges SSBO};
+    \node[res] (tiles) at (8.8,  2.05) {Tiles SSBO (b5)};
+    \node[res] (errp)  at (13.2, 2.05) {ErrorPlot SSBO + $\varphi$};
+
+    % Bottom inter-pass buffers centered cleanly under the 3 gaps
+    \node[buf, draw=teal!80!black]   (hist) at (2.2,  -1.65) {Histogram SSBO (b2)};
+    \node[buf, draw=orange!80!black] (ival) at (6.6,  -1.65) {InterfaceValues SSBO (b2)};
+    \node[buf, draw=green!60!black]  (fld)  at (11.0, -1.65) {field\_image RG32F (b0)};
+
+    % Main horizontal arrows between passes
+    \draw[arr] (A.east) -- (B.west);
+    \draw[arr] (B.east) -- (C.west);
+    \draw[arr] (C.east) -- (D.west);
+
+    % Clean vertical callouts from arrow midpoints down to inter-pass buffers
+    \draw[dashed, draw=teal!80!black]   (2.2,  0) -- (hist.north);
+    \draw[dashed, draw=orange!80!black] (6.6,  0) -- (ival.north);
+    \draw[dashed, draw=green!60!black]  (11.0, 0) -- (fld.north);
+
+    % Non-overlapping horizontal routing tracks for top read-only feeds
+    \draw[darr] (sdf.south) -- (0, 1.42) -- (-0.7, 1.42) -- (-0.7, 0.78);
+    \draw[darr] (0, 1.42) -- (7.75, 1.42) -- (7.75, 0.78);
+    \draw[darr] (edges.south) -- (4.4, 1.12) -- (0.7, 1.12) -- (0.7, 0.78);
+    \draw[darr] (4.4, 1.12) -- (8.35, 1.12) -- (8.35, 0.78);
+    \draw[darr] (tiles.south) -- (9.35, 1.65) -- (9.35, 0.78);
+    \draw[darr] (errp.south) -- (D.north);
+  \end{tikzpicture}%
+  }
+  \caption{Four-pass solver and presentation pipeline (\texttt{Pass A--D}) showing GPU SSBO bindings, CPU Pass~B readback/upload, and the \texttt{RG32F} complex field image. Phase playback runs only Pass~D; Pass~A, B, and~C remain idle.}
+  \label{fig:pipeline}
+\end{figure*}
+
+\begin{figure}[t]
+  \centering
+  \begin{subfigure}[b]{0.32\linewidth}
+    \includegraphics[width=\linewidth]{figures/example_scene.png}
+    \caption{SDF scene ($4\times 4$)}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.64\linewidth}
+    \includegraphics[width=\linewidth]{figures/wave_height.png}
+    \caption{Raw height (left) \& Pass~D \texttt{--demo} (right)}
+  \end{subfigure}
+  \caption{Default \texttt{make\_example\_scene}: a non-convex bitten circle (circle difference circle), a box, and a rounded box inside a unit tank with zero-Neumann obstacles and outer Dirichlet $1 - x$.}
+  \label{fig:scene}
+\end{figure}
+
+\subsection{Subdomain Tiling: \texttt{interface\_slot} vs.\ \texttt{histogram\_slot}}
+The tank is partitioned into an $n_x \times n_y$ regular grid of rectangular tiles ($4\times 4$ by default). Every interior edge shared by two adjacent tiles receives a dense unknown index \path{interface_slot} $\in \{0, \dots, N-1\}$, where $N = n_y(n_x - 1) + n_x(n_y - 1)$ ($N = 24$ for $4\times 4$, $112$ for $8\times 8$, and $480$ for $16\times 16$). Only co-edges adjacent to at least one obstacle-touching tile receive a unique \path{histogram_slot} for per-edge Monte Carlo estimation in Pass~A ($22$ unique slots on \path{make_example_scene} at $4\times 4$, $55$ at $8\times 8$, and $130$ at $16\times 16$). All remaining empty-to-empty co-edges are tagged \path{SharedEmpty} with no \path{histogram_slot}; their rows are populated analytically from one shared empty-tile operator $Q_{\text{empty}}$.
+
+%% [TEAM-REVIEW 1: Walk on Stars step — review and put in your own spoken words before final PDF]
+\subsection{Walk on Stars Step and Zero-Neumann Reflection}
+Each walk at point $p$ queries the signed distance $d = \min(d_{\text{wall}}(p), d_{\text{obs}}(p))$ and unit gradient $\nabla d$ via central differences ($\varepsilon = 10^{-4}$). To stay strictly inside the water domain, inside the current tile, and below the first zero of $J_0$, the step radius is chosen as
+\begin{equation}
+  r = \min(d, \, d_{\text{tile}}(p), \, r_{\text{cap}}), \qquad r_{\text{cap}} = 0.15.
+\end{equation}
+We sample a uniform direction $\hat{v} = (\cos\theta, \sin\theta)$ on the circle (restricted to the inward half-circle on the initial step from a co-edge until the walk clears $2.5\varepsilon$ from its starting edge) and advance $p' = p + r\hat{v}$. If $p'$ lands within $\varepsilon$ of a boundary, we project onto the boundary via $p' \leftarrow p' - d(p')\nabla d(p')$: hitting the outer tank wall terminates the walk on the Dirichlet boundary, whereas hitting a zero-Neumann obstacle reflects the walker back into the water by pushing $2\varepsilon$ along the outward water gradient:
+\begin{equation}
+  p' \leftarrow p' + 2\varepsilon \, \nabla d(p').
+\end{equation}
+Walks inside a tile also terminate upon reaching within $\varepsilon$ of any tile boundary edge (recording either a neighboring \path{interface_slot} or the outer Dirichlet wall) or abort after \path{max_steps} $= 64$.
+
+%% [TEAM-REVIEW 2: 1/J0(kr) Helmholtz weight — review and put in your own spoken words before final PDF]
+\subsection{Helmholtz Weight $1 / J_0(kr)$}
+For the 2D Helmholtz operator $(\Delta + k^2)u = 0$, the mean value of $u$ on a circle of radius $r$ satisfies
+\begin{equation}
+  \frac{1}{2\pi}\int_0^{2\pi} u(p + r\hat{v})\,d\theta = J_0(kr)\,u(p).
+\end{equation}
+Dividing by the zeroth-order Bessel function yields an unbiased multiplicative step weight $w_m = 1 / J_0(kr_m)$ at each step $m$, so the walk carries cumulative weight $W = \prod_m 1/J_0(kr_m)$. Both CPU (\path{weight.cpp}) and GLSL shaders evaluate the same 6-term Taylor series:
+\begin{equation}
+  J_0(x) = \sum_{j=0}^{6} \frac{(-1)^j}{(j!)^2} \left(\frac{x}{2}\right)^{2j}.
+\end{equation}
+If $|J_0(kr)| < 10^{-6}$, the step weight fails and the walk aborts without contributing to the average; capping $r \le 0.15$ at $k = 2$ guarantees $kr \le 0.30$, far below the first zero $x_1 \approx 2.4048$.
+
+%% [TEAM-REVIEW 3: (I - Q)u = b and shared empty tile stamp — review and put in your own spoken words before final PDF]
+\subsection{Pass A/B: $(I - Q)u = b$ and Shared Empty Operator}
+In Pass~A (\path{pass_a.comp}), each unique \path{histogram_slot} launches $M$ walks from random points along its co-edge into an obstacle-touching source tile and accumulates exit weights into the \path{Histogram} SSBO (\texttt{binding = 2}): walks exiting through another interior co-edge $t$ accumulate into $Q_{s,t}$, while walks reaching the outer Dirichlet wall accumulate $W \cdot g(p_{\text{exit}})$ into $b_s$. A separate short dispatch estimates one $4\times 4$ \path{EmptyTileOperator} $Q_{\text{empty}}$ on an obstacle-free reference tile $[0,\Delta x]\times[0,\Delta y]$ (symmetrized across Left$\leftrightarrow$Right and Bottom$\leftrightarrow$Top to suppress Monte Carlo drift).
+
+In Pass~B (\path{solve_pass_b} on CPU), every \path{SharedEmpty} co-edge row $s$ is filled by stamping $Q_{\text{empty}}$ at \textbf{half weight ($0.5$)} from each of its two adjacent tiles (left and right tiles for a vertical edge; bottom and top tiles for a horizontal edge). Neighboring interior tile sides add into $Q_{s,t}$, and outer-wall sides add $0.5\,Q_{\text{empty}}\cdot g(p_{\text{mid}})$ into $b_s$. Pass~B then solves the $N\times N$ complex linear system
+\begin{equation}
+  (I - Q)\,u = b
+\end{equation}
+in double-precision complex arithmetic via Gaussian elimination with partial pivoting and uploads $u$ to the \path{InterfaceValues} SSBO (\texttt{binding = 2}). Because scaling the Dirichlet amplitude $\alpha$ only scales $b$ and leaves $Q$ unchanged, pressing \texttt{[} or \texttt{]} skips Pass~A completely and runs only Pass~B+C. When the box obstacle moves (\texttt{WASD}), \path{dirty_histogram_slots} identifies only co-edges whose obstacle status flipped or whose adjacent tiles overlap the moved box AABB, triggering a local Pass~A (\path{passes=A-local,B,C}).
+
+\subsection{Pass C and Pass D: Field Fill and Phase Animation}
+Pass~C (\path{pass_c.comp}) launches short tile-capped walks from each water pixel center, reading \path{InterfaceValues}, \path{SdfNodes}, \path{CoEdges}, and \path{Tiles} SSBOs. Every walk stops at the pixel's tile boundary (evaluating $W \cdot u_t$ at an interior co-edge or $W \cdot g$ on the outer tank wall), averages only completed walks, and writes complex $u(x,y)$ into \path{field_image} (\path{RG32F}). Pass~D (\path{pass_d.vert} / \path{pass_d.frag}) runs every frame with vsync off (\path{IMMEDIATE} present mode), rotating the stored complex field by a push-constant phase $\varphi = \omega t$:
+\begin{equation}
+  h(x,y,t) = \operatorname{Re}\!\left(u(x,y)\,e^{-i\varphi}\right),
+\end{equation}
+and compositing the \path{ErrorPlot} SSBO bar strip from \path{ablation.csv}. Pass~A, B, and~C stay completely idle during phase playback.
+
+%% ============================================================================
+\section{Evaluation Protocol}
+\label{sec:protocol}
+%% ============================================================================
+
+All reported numbers are frozen in \path{docs/freeze-w5.txt} (recorded 6~Dec~2026) from a single Release build on an Apple~M5 (macOS~26.7.3, build~25G342, MoltenVK~1.4.2, Vulkan Loader/Headers~1.4.357.0, glslang~16.5.0, GLFW~3.5.1, AppleClang~21.0.0) with the validation layer off. Validation is verified separately via \texttt{--validate} \texttt{--frames 3} (\path{docs/run-w5.md}).
+
+Ground truth is a CPU 2D Helmholtz finite-difference (FDM) direct solve on the same $32\times 32$ evaluation grid with zero-Neumann obstacle stencils. Pure Walk on Stars runs the identical SDF walker with tile capping disabled (\path{skip_tiles}). Both hybrid Pass~C and pure WoS use the \textbf{same walk budget of 32~walks/pixel} (fixed seed~1, $k = 2$, $r_{\text{cap}} = 0.15$, $\varepsilon = 10^{-4}$, \path{max_steps} $= 64$), evaluated strictly over water cells $\Omega_w$ ($893 / 1024$ cells on \path{make_example_scene}).
+
+%% [TEAM-REVIEW 4: RMSE and Ratio definition — review and put in your own spoken words before final PDF]
+Relative RMSE over water cells $\Omega_w$ and the improvement ratio are defined as
+\begin{align}
+  \operatorname{relRMSE}(u, u_{\text{FDM}}) &=
+  \sqrt{\frac{\sum_{i \in \Omega_w} |u_i - u_{\text{FDM},i}|^2}{\sum_{i \in \Omega_w} |u_{\text{FDM},i}|^2}}, \\
+  \text{Ratio} &= \frac{\operatorname{relRMSE}(\text{pure WoS}, \text{FDM})}{\operatorname{relRMSE}(\text{hybrid}, \text{FDM})}.
+\end{align}
+Zero-Neumann boundary fidelity is measured as mean $|\partial_n u|$ divided by the FDM field range ($\max u_{\text{FDM}} - \min u_{\text{FDM}}$) at sample points along each obstacle's zero level set.
+
+%% ============================================================================
+\section{Results}
+\label{sec:results}
+%% ============================================================================
+
+Table~\ref{tab:gates} summarizes all verification gates from \path{docs/freeze-w5.txt} (6~Dec~2026). Every gate passes:
+\begin{itemize}
+  \item \textbf{Empty-tank Laplace gate:} \path{./build/laplace-check} achieves \texttt{0.00637} ($0.64\%$) relative RMSE against $u^*(x,y) = 1 - x$ at 4096~walks/pt ($32\times 32$), passing the $\le 1\%$ gate.
+  \item \textbf{GPU vs.\ CPU parity:} On both \path{circle-box} and \path{example}, \path{./build/hybrid-check} reports \texttt{0.00000} relative RMSE between GPU and CPU for both Pass~A histograms and Pass~C fields (well below the $10^{-2}$ threshold), with Pass~B linear residuals of $5.575\times 10^{-8}$ and $6.849\times 10^{-8}$.
+  \item \textbf{Obstacle boundary normal derivative:} On \path{make_example_scene} (256~walks/bucket, $4\times 4$), \path{./build/ablation-check} records mean $|\partial_n u| / \operatorname{range}(u)$ of \texttt{0.95733} on the bitten circle (20~pts), \texttt{1.04481} on the box (32~pts), \texttt{0.90880} on the rounded box (16~pts), and \texttt{0.98708} combined (FDM range \texttt{[0.00979, 1.01632]}), compared to \texttt{8.19816} for uncoupled CPU WoS at 256~walks/pt (\path{./build/helmholtz-check}).
+\end{itemize}
+
+\begin{table}[t]
+  \centering
+  \caption{Verification gates from \texttt{docs/freeze-w5.txt} (6~Dec~2026, Apple~M5, Release).}
+  \label{tab:gates}
+  \setlength{\tabcolsep}{4pt}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{@{}llrl@{}}
+    \toprule
+    Check (Command) & Metric & Value & Gate \\
+    \midrule
+    \texttt{ctest} & \texttt{algo\_tests} & 1/1 (0.52\,s) & PASS \\
+    \texttt{laplace-check} & WoS vs.\ $1-x$ rel.\ RMSE & \texttt{0.00637} & $\le 0.01$ \\
+    \texttt{helmholtz-check} & CPU WoS vs.\ FDM (256/pt) & \texttt{0.15165} & ref \\
+    \texttt{hybrid-check} & GPU vs.\ CPU Pass~A / C & \texttt{0.00000} & $\le 10^{-2}$ \\
+    \texttt{(circle-box)} & CPU Hybrid vs.\ FDM & \texttt{0.07808} & 926 cells \\
+    \texttt{hybrid-check} & GPU vs.\ CPU Pass~A / C & \texttt{0.00000} & $\le 10^{-2}$ \\
+    \texttt{(--scene example)} & CPU Hybrid vs.\ FDM & \texttt{0.08496} & 893 cells \\
+    \texttt{ablation-check} & 256/bkt, $4\times 4$ Ratio & \textbf{\texttt{2.345$\times$}} & $\ge 1.5\times$ \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+%% ============================================================================
+\section{Ablations and Measured Failure}
+\label{sec:ablations}
+%% ============================================================================
+
+We run two ablations on \path{make_example_scene} via \path{./build/ablation-check} (6~Dec~2026) at fixed $k = 2$ and equal 32~walks/pixel: (1)~varying Pass~A walks/bucket over $\{64, 256, 1024\}$ on a $4\times 4$ tile grid, and (2)~varying tile resolution over $\{4\times 4, 8\times 8, 16\times 16\}$ at 256~walks/bucket. Table~\ref{tab:ablation} and Figure~\ref{fig:ablation} report all five frozen configurations.
+
+\begin{table*}[t]
+  \centering
+  \caption{Ablation results from \texttt{./build/ablation-check} (\texttt{docs/freeze-w5.txt}, 6~Dec~2026; \texttt{make\_example\_scene}, $k=2$, $32\times 32$, equal 32~walks/pixel, seed~1). Pure WoS is a single field so its RMSE is constant across rows.}
+  \label{tab:ablation}
+  \setlength{\tabcolsep}{5.5pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}rrrrrrrrr@{}}
+    \toprule
+    Walks/bkt & Tiles & $N$ & Unique & $\min|\text{pivot}|$ & Hybrid RMSE & Pure WoS RMSE & Ratio & Mean Steps (A / C / WoS) \\
+    \midrule
+    64   & $4\times 4$   & 24  & 22  & \texttt{2.34e-01} & 0.08586 & 0.19477 & 2.27$\times$ & 13.75 / 17.23 / 36.02 \\
+    \textbf{256} & \textbf{$4\times 4$} & \textbf{24} & \textbf{22} & \textbf{\texttt{2.58e-01}} & \textbf{0.08306} & \textbf{0.19477} & \textbf{2.35$\times$} & \textbf{14.25 / 17.23 / 36.02} \\
+    1024 & $4\times 4$   & 24  & 22  & \texttt{2.77e-01} & 0.07664 & 0.19477 & 2.54$\times$ & 14.37 / 17.23 / 36.02 \\
+    \midrule
+    256  & $8\times 8$   & 112 & 55  & \texttt{1.37e-01} & 0.06073 & 0.19477 & 3.21$\times$ & 11.65 / 12.95 / 36.02 \\
+    256  & $16\times 16$ & 480 & 130 & \texttt{1.43e-01} & 0.07405 & 0.19477 & 2.63$\times$ &  8.24 / 10.54 / 36.02 \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table*}
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      ybar,
+      bar shift=0pt,
+      width=\columnwidth,
+      height=4.6cm,
+      bar width=13pt,
+      enlarge x limits=0.14,
+      ylabel={Relative RMSE vs.\ FDM},
+      ymin=0, ymax=0.235,
+      symbolic x coords={64/4x4, 256/4x4, 1024/4x4, 256/8x8, 256/16x16, PureWoS},
+      xtick={64/4x4, 256/4x4, 1024/4x4, 256/8x8, 256/16x16, PureWoS},
+      xticklabel style={font=\scriptsize, rotate=25, anchor=east},
+      yticklabel style={font=\scriptsize},
+      ylabel style={font=\footnotesize},
+      nodes near coords,
+      nodes near coords style={font=\tiny, /pgf/number format/fixed, /pgf/number format/precision=3},
+      grid=major,
+      grid style={dashed, gray!30}
+    ]
+      \addplot[fill=teal!65, draw=teal!90!black] coordinates {
+        (64/4x4, 0.08586)
+        (256/4x4, 0.08306)
+        (1024/4x4, 0.07664)
+        (256/8x8, 0.06073)
+        (256/16x16, 0.07405)
+      };
+      \addplot[fill=orange!65, draw=orange!90!black] coordinates {
+        (PureWoS, 0.19477)
+      };
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Hybrid vs.\ pure WoS relative RMSE across both ablations (\texttt{docs/freeze-w5.txt}, 6~Dec~2026). Every hybrid row beats pure WoS by at least $2.27\times$; $16\times 16$ exhibits an observed non-monotonic regression relative to $8\times 8$.}
+  \label{fig:ablation}
+\end{figure}
+
+\paragraph{Walks/bucket ablation ($4\times 4$).}
+Increasing Pass~A walks per co-edge from $64 \to 256 \to 1024$ monotonically lowers hybrid RMSE from $0.08586 \to 0.08306 \to 0.07664$ (ratios $2.27\times \to 2.35\times \to 2.54\times$) while Pass~C mean steps stay constant at $17.23$ (less than half of pure WoS's $36.02$ steps). At the designated 256~walks/bucket, $4\times 4$ gate, the exact ratio is \texttt{2.345$\times$}, well above the $1.5\times$ threshold.
+
+\paragraph{Tile resolution ablation and measured failure ($16\times 16$).}
+At 256~walks/bucket, refining the grid from $4\times 4$ to $8\times 8$ cuts Pass~C mean steps from $17.23$ to $12.95$ and lowers hybrid RMSE from $0.08306$ ($2.35\times$) to $0.06073$ ($3.21\times$), while shared empty tiling keeps unique slots at only $55$ of $112$ interfaces. However, refining further to $16\times 16$ ($N = 480$, $130$ unique slots) \textbf{increases} hybrid RMSE to $0.07405$ ($2.63\times$) even though mean walk length drops further to $8.24$ (Pass~A) and $10.54$ (Pass~C). From the freeze log alone, we observe that $16\times 16$ grows the linear system from $N = 112$ to $N = 480$ with the same 256~walks/bucket budget and a comparable minimum pivot ($1.43\times 10^{-1}$ vs.\ $1.37\times 10^{-1}$); because we did not isolate operator variance vs.\ piecewise-constant co-edge discretization in a separate run, we report this $16\times 16$ degradation strictly as an observed non-monotonicity at fixed 256~walks/bucket.
+
+%% ============================================================================
+\section{Performance}
+\label{sec:performance}
+%% ============================================================================
+
+Table~\ref{tab:timings} reports layer-off window timings from \path{docs/freeze-w5.txt} (6~Dec~2026) alongside the Week-3 baseline (\path{docs/plan-w4.md}). Pass~A, Pass~C, and Pass~D are measured via Vulkan GPU timestamp queries; Pass~B is timed with a CPU fence around the host solve. No timestamp queries were rejected (no \path{cpu-queue} fallback occurred).
+
+\begin{table*}[t]
+  \centering
+  \caption{Per-pass frame timings in milliseconds on Apple~M5 (validation off, \texttt{docs/freeze-w5.txt}, 6~Dec~2026). The comparable before/after pair is $720^2$, 1~walk/pixel; the $1080\text{p}$ and default $720^2$ columns use larger pixel/walk counts and are kept separate.}
+  \label{tab:timings}
+  \setlength{\tabcolsep}{6pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}llrrrr@{}}
+    \toprule
+    Pass & Timing Source & Before (W3, $720^2$, 1/px) & After ($720^2$, 1/px) & Proposal ($1080\text{p}$, 4/px) & Default ($720^2$, 16/px) \\
+    \midrule
+    Pass A unique & GPU timestamp & 0.435 & 0.179 & 0.179 & 0.925 \\
+    Pass A empty  & GPU timestamp & ---   & 0.033 & 0.031 & 0.204 \\
+    Pass B ($N{=}24$) & CPU fence & 0.007 & 0.007 & 0.008 & 0.015 \\
+    \textbf{Pass C field} & \textbf{GPU timestamp} & \textbf{39.517} & \textbf{11.392} & \textbf{102.281} & \textbf{194.729} \\
+    Pass D present & GPU timestamp & 0.144 & 0.023 & 0.246 & 0.024 \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table*}
+
+\paragraph{Empty-tile speedup ($720^2$, 1~walk/px).}
+In Week~3, pixels inside empty tiles skipped tile capping and walked to the outer tank wall (\texttt{39.517~ms}). Adding the shared empty-tile operator so every water pixel stops at its tile boundary cut Pass~C to \texttt{11.392~ms} at the identical $720^2$, 1~walk/pixel workload---a \textbf{3.47$\times$ speedup} ($-71.2\%$).
+
+\paragraph{Bottleneck and interactive updates.}
+At the proposal's $1080\text{p}$, 4~walks/pixel timing point ($1080\times 1080$ field, $1080\times 842$ clamped present window), Pass~C takes \texttt{102.281~ms} and dominates field rebuilds ($99.5\%$ of A+B+C), while Pass~A unique + empty takes \texttt{0.210~ms}, Pass~B takes \texttt{0.008~ms}, and Pass~D takes \texttt{0.246~ms}. At the default $720^2$, 16~walks/pixel interactive configuration (\path{docs/freeze-w5.txt}, Section~3), pressing \texttt{[} or \texttt{]} prints \path{passes=B,C} (Pass~B \texttt{0.013--0.016~ms}, skipping Pass~A), pressing \texttt{D} to move the box prints \path{passes=A-local,B,C} with \path{dirty=8} and \path{unique=22} (re-estimating only 8 of 22 unique slots in \texttt{0.800~ms}), and subsequent phase frames run only Pass~D in \texttt{0.024~ms}.
+
+%% ============================================================================
+\section{Limitations, Validation, and Ethics}
+\label{sec:limitations}
+%% ============================================================================
+
+\begin{itemize}
+  \item \textbf{Standing wave only:} Real Dirichlet boundary values produce a standing oscillation under $\operatorname{Re}(u \cdot e^{-i\varphi})$; traveling crests require complex Dirichlet conditions in both solver and FDM.
+  \item \textbf{16$\times$16 non-monotonicity and Pass~C cost:} Refining to $16\times 16$ at 256~walks/bucket degrades RMSE relative to $8\times 8$, and Pass~C remains the rebuild bottleneck ($102.281$~ms at $1080\text{p}$, 4~walks/px).
+  \item \textbf{No RenderDoc capture on MoltenVK:} RenderDoc does not capture MoltenVK on this Apple~M5 macOS environment; profiling relies on Vulkan GPU timestamps and CPU fences.
+  \item \textbf{Vulkan~1.2 validation:} Our instance requests Vulkan~1.2 (\path{VK_API_VERSION_1_2}) with portability enumeration and \path{VK_KHR_portability_subset}. Running \path{./build/helmholtz-wods} with \texttt{--validate} \texttt{--frames 3} (\path{docs/run-w5.md}) enabled \path{VK_LAYER_KHRONOS_validation} and synchronization validation, exiting \texttt{0} with zero validation errors and zero portability warnings (only loader and MoltenVK \texttt{INFO} lines). All timing numbers in Table~\ref{tab:timings} come from layer-off runs.
+  \item \textbf{Ethics and AI use:} All obstacle SDFs are hand-authored, all reported metrics come verbatim from team runs in \path{docs/freeze-w5.txt}, and third-party Homebrew libraries are credited in \path{THIRD_PARTY_NOTICES.md}. AI coding assistants helped with Vulkan/GLFW/CMake boilerplate, shader drafts, and prose editing; all sessions are logged in \path{docs/AI-use-log.md}, and the team verified and owns the Walk on Stars, $1/J_0(kr)$, $(I - Q)$, and RMSE formulations.
+\end{itemize}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}
