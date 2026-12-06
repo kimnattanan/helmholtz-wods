@@ -1,0 +1,408 @@
+date: 6 Dec 2026
+checkout: a new project cloned from github repository
+
+Notes, not program output:
+- Millisecond lines in this file come from runs that do not pass --validate.
+- The --validate --frames 3 transcript is not in this file.
+- ./build/helmholtz-wods with no --res and no --walks-c uses VulkanFillConfig defaults: 720x720 and 16 walks per pixel.
+- In the brew info below, the installed version is the version before the arrow.
+
+================================================================================
+1. Release checks
+================================================================================
+
+sw_vers
+sysctl -n machdep.cpu.brand_string
+brew info molten-vk vulkan-loader vulkan-headers glslang glfw
+
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix)"
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+
+export VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json
+./build/laplace-check
+./build/helmholtz-check
+./build/hybrid-check
+./build/hybrid-check --scene example
+./build/ablation-check
+
+ProductName:		macOS
+ProductVersion:		26.7.3
+BuildVersion:		25G342
+Apple M5
+==> molten-vk ✔: stable 1.4.2 (bottled), HEAD
+Implementation of the Vulkan graphics and compute API on top of Metal
+https://github.com/KhronosGroup/MoltenVK
+Installed (on request)
+From: https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/m/molten-vk.rb
+License: Apache-2.0
+==> Installed Versions
+molten-vk ✔ 1.4.2 (84 files, 86.8MB) [Linked]
+==> Dependencies
+Dependents: 1
+==> Requirements
+Build: Xcode >= 11.7 (on macOS) ✔
+Required: macOS ✔
+==> Options
+--HEAD
+	Install HEAD version
+==> Analytics
+install: 7,251 (30 days), 14,472 (90 days), 57,522 (365 days)
+install-on-request: 1,194 (30 days), 2,893 (90 days), 18,447 (365 days)
+build-error: 44 (30 days)
+
+==> vulkan-loader ↑: 1.4.357.0 → stable 1.4.363.0 (bottled), HEAD
+Vulkan ICD Loader
+https://github.com/KhronosGroup/Vulkan-Loader
+Installed (on request)
+From: https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/v/vulkan-loader.rb
+License: Apache-2.0
+==> Installed Versions
+vulkan-loader ↑ 1.4.357.0 → 1.4.363.0 (15 files, 1.3MB) [Linked]
+==> Dependencies
+Required (1): vulkan-headers ↑
+Recursive Runtime (1): all installed ✔
+Dependents: 2
+==> Options
+--HEAD
+	Install HEAD version
+==> Analytics
+install: 10,537 (30 days), 29,750 (90 days), 108,564 (365 days)
+install-on-request: 1,224 (30 days), 3,168 (90 days), 15,305 (365 days)
+build-error: 8 (30 days)
+
+==> vulkan-headers ↑: 1.4.357.0 → stable 1.4.363.0 (bottled), HEAD
+Vulkan Header files and API registry
+https://www.vulkan.org/
+Installed (on request)
+From: https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/v/vulkan-headers.rb
+License: Apache-2.0
+==> Installed Versions
+vulkan-headers ↑ 1.4.357.0 → 1.4.363.0 (72 files, 41.6MB) [Linked]
+==> Dependencies
+Dependents: 4
+==> Options
+--HEAD
+	Install HEAD version
+==> Analytics
+install: 10,981 (30 days), 31,632 (90 days), 108,957 (365 days)
+install-on-request: 1,239 (30 days), 2,891 (90 days), 13,167 (365 days)
+build-error: 1 (30 days)
+
+==> glslang ↑: 16.5.0 → stable 16.7.0 (bottled), HEAD
+OpenGL and OpenGL ES reference compiler for shading languages
+https://www.khronos.org/opengles/sdk/Reference-Compiler/
+Installed (on request)
+From: https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/g/glslang.rb
+License: BSD-3-Clause AND GPL-3.0-or-later AND MIT AND Apache-2.0
+==> Installed Versions
+glslang ↑ 16.5.0 → 16.7.0 (36 files, 3.2MB) [Linked]
+==> Dependencies
+Required (2): spirv-headers ↑, spirv-tools ↑
+Recursive Runtime (2): all installed ✔
+Dependents: 2
+==> Options
+--HEAD
+	Install HEAD version
+==> Analytics
+install: 7,730 (30 days), 15,923 (90 days), 39,233 (365 days)
+install-on-request: 7,075 (30 days), 14,385 (90 days), 33,196 (365 days)
+build-error: 12 (30 days)
+
+==> glfw ✔: stable 3.5.1 (bottled), HEAD
+Multi-platform library for OpenGL applications
+https://www.glfw.org/
+Installed (on request)
+From: https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/g/glfw.rb
+License: Zlib
+==> Installed Versions
+glfw ✔ 3.5.1 (16 files, 853.8KB) [Linked]
+==> Options
+--HEAD
+	Install HEAD version
+==> Analytics
+install: 1,181 (30 days), 8,455 (90 days), 47,973 (365 days)
+install-on-request: 895 (30 days), 7,699 (90 days), 44,062 (365 days)
+build-error: 1 (30 days)
+-- The CXX compiler identification is AppleClang 21.0.0.21000101
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Found Vulkan: /opt/homebrew/lib/libvulkan.dylib (found version "1.4.357") found components: glslangValidator missing components: glslc
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Configuring done (0.5s)
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/kimnattanan/Desktop/cg/term/test/helmholtz-wods/build
+[  8%] SPIR-V pass_d.vert
+[  8%] SPIR-V pass_a.comp
+[  8%] SPIR-V fill.comp
+[ 13%] SPIR-V pass_c.comp
+[ 13%] Building CXX object CMakeFiles/hwods_core.dir/src/eval/laplace.cpp.o
+[ 16%] Building CXX object CMakeFiles/hwods_core.dir/src/algo/pass_b.cpp.o
+[ 25%] Building CXX object CMakeFiles/hwods_core.dir/src/algo/weight.cpp.o
+[ 27%] Building CXX object CMakeFiles/hwods_core.dir/src/algo/tiles.cpp.o
+[ 27%] Building CXX object CMakeFiles/hwods_core.dir/src/algo/walk_on_stars.cpp.o
+[ 27%] Building CXX object CMakeFiles/hwods_core.dir/src/eval/fdm.cpp.o
+[ 30%] Building CXX object CMakeFiles/hwods_core.dir/src/algo/pass_c.cpp.o
+[ 36%] Building CXX object CMakeFiles/hwods_core.dir/src/algo/sdf.cpp.o
+[ 36%] Building CXX object CMakeFiles/hwods_core.dir/src/eval/rmse.cpp.o
+[ 38%] SPIR-V pass_d.frag
+/Users/kimnattanan/Desktop/cg/term/test/helmholtz-wods/shaders/pass_d.frag
+/Users/kimnattanan/Desktop/cg/term/test/helmholtz-wods/shaders/pass_c.comp
+/Users/kimnattanan/Desktop/cg/term/test/helmholtz-wods/shaders/fill.comp
+/Users/kimnattanan/Desktop/cg/term/test/helmholtz-wods/shaders/pass_d.vert
+/Users/kimnattanan/Desktop/cg/term/test/helmholtz-wods/shaders/pass_a.comp
+[ 38%] Built target shaders
+[ 41%] Linking CXX static library libhwods_core.a
+[ 41%] Built target hwods_core
+[ 44%] Building CXX object CMakeFiles/pass-a-check.dir/scripts/pass_a_check.cpp.o
+[ 47%] Building CXX object CMakeFiles/hwods_gpu.dir/src/gpu/vulkan_fill.cpp.o
+[ 50%] Building CXX object CMakeFiles/helmholtz-check.dir/scripts/helmholtz_check.cpp.o
+[ 52%] Building CXX object CMakeFiles/pass-b-check.dir/scripts/pass_b_check.cpp.o
+[ 55%] Building CXX object CMakeFiles/ablation-check.dir/scripts/ablation_check.cpp.o
+[ 61%] Building CXX object CMakeFiles/hwods_tests.dir/tests/algo_tests.cpp.o
+[ 61%] Building CXX object CMakeFiles/laplace-check.dir/scripts/laplace_check.cpp.o
+[ 63%] Building CXX object CMakeFiles/hwods_gpu.dir/src/gpu/vulkan_pass_a.cpp.o
+[ 66%] Building CXX object CMakeFiles/hwods_gpu.dir/src/gpu/vulkan_pass_c.cpp.o
+[ 69%] Building CXX object CMakeFiles/hwods_gpu.dir/src/gpu/submit_timer.cpp.o
+[ 72%] Linking CXX executable laplace-check
+[ 75%] Linking CXX executable pass-a-check
+[ 77%] Linking CXX executable helmholtz-check
+[ 77%] Built target laplace-check
+[ 77%] Built target pass-a-check
+[ 80%] Linking CXX executable pass-b-check
+[ 80%] Built target helmholtz-check
+[ 80%] Built target pass-b-check
+[ 83%] Linking CXX executable hwods_tests
+[ 83%] Built target hwods_tests
+[ 86%] Linking CXX executable ablation-check
+[ 86%] Built target ablation-check
+[ 88%] Linking CXX static library libhwods_gpu.a
+[ 88%] Built target hwods_gpu
+[ 94%] Building CXX object CMakeFiles/helmholtz-wods.dir/src/main.cpp.o
+[ 94%] Building CXX object CMakeFiles/hybrid-check.dir/scripts/hybrid_check.cpp.o
+[ 97%] Linking CXX executable helmholtz-wods
+[ 97%] Built target helmholtz-wods
+[100%] Linking CXX executable hybrid-check
+[100%] Built target hybrid-check
+Test project /Users/kimnattanan/Desktop/cg/term/test/helmholtz-wods/build
+    Start 1: algo_tests
+1/1 Test #1: algo_tests .......................   Passed    0.52 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =   0.52 sec
+helmholtz-wods Laplace empty-tank check
+  max |BC − analytical|     = 0
+  relative RMSE (WoS vs u*) = 0.00636688  (4096 walks/pt, 32×32)
+  tiles 8×8  shared-empty co-edges 112
+OK: analytical Laplace identity holds; WoS estimate printed for W2 tuning
+=== Helmholtz Walk on Stars vs FDM Check ===
+Tank: 1x1, k=2
+Grid: 32x32 (256 walks/point)
+SDF nodes: 4
+
+1. Solving 2D Helmholtz FDM reference... done.
+2. Running CPU Walk on Stars estimator... done.
+
+Results:
+  Relative RMSE (WoS vs FDM)     = 0.15165
+  Mean |dn u| / range(u)         = 8.19816
+  Field range [min, max]         = [0.00979, 1.01632]
+  Obstacle boundary sample pts   = 68
+  Water evaluation grid cells    = 893 / 1024
+
+OK: Week 2 evaluation check complete. Both RMSE and normal derivative recorded.
+=== Hybrid Agreement Check (circle-box) ===
+Tank: 1x1 | tiles: 4x4 | interface_slots: 24 | unique histogram_slots: 17 | field grid: 32x32
+Params: k=2 alpha=1 eps=0.0001 max_steps=64 radius_cap=0.15 passA_walks=64 passC_walks=64 seed=1
+
+pass-a 0.445 ms
+pass-c 14.132 ms
+
+--- Agreement Results ---
+  GPU vs CPU Pass A histogram rel. RMSE = 0.00000  [PASS <= 1e-2]
+  GPU vs CPU Pass C field rel. RMSE     = 0.00000  [PASS <= 1e-2]
+  CPU Hybrid vs FDM rel. RMSE           = 0.07808 (926 water cells)
+  Pass C water pixels (tile-capped)     = 950 / 950
+  Mean |dn u| / range(u)                = 1.05426 (48 pts, FDM range [0.00957, 1.01452])
+
+--- Solve & Timings ---
+  Pass B solve: ok=true | N=24 | min_pivot=2.834e-01 | rel_residual=5.575e-08
+  pass-a-cpu = 2.9717 ms  (mean steps=12.91)
+  pass-b     = 0.0093 ms  (CPU fence)
+  pass-c-cpu = 77.3593 ms  (mean steps=15.75)
+
+OK: hybrid-check complete.
+=== Hybrid Agreement Check (example) ===
+Tank: 1x1 | tiles: 4x4 | interface_slots: 24 | unique histogram_slots: 22 | field grid: 32x32
+Params: k=2 alpha=1 eps=0.0001 max_steps=64 radius_cap=0.15 passA_walks=64 passC_walks=64 seed=1
+
+pass-a 0.826 ms
+pass-c 19.097 ms
+
+--- Agreement Results ---
+  GPU vs CPU Pass A histogram rel. RMSE = 0.00000  [PASS <= 1e-2]
+  GPU vs CPU Pass C field rel. RMSE     = 0.00000  [PASS <= 1e-2]
+  CPU Hybrid vs FDM rel. RMSE           = 0.08496 (893 water cells)
+  Pass C water pixels (tile-capped)     = 923 / 923
+  Mean |dn u| / range(u)                = 1.07131 (44 pts, FDM range [0.00979, 1.01632])
+
+--- Solve & Timings ---
+  Pass B solve: ok=true | N=24 | min_pivot=2.339e-01 | rel_residual=6.849e-08
+  pass-a-cpu = 4.1627 ms  (mean steps=13.75)
+  pass-b     = 0.0070 ms  (CPU fence)
+  pass-c-cpu = 136.4626 ms  (mean steps=17.24)
+
+OK: hybrid-check complete.
+=== Week 4 Ablation & 1.5x RMSE Gate (make_example_scene) ===
+Scene: bitten circle (non-convex) + box + rounded box (4 SDF nodes)
+Params: k=2 radius_cap=0.15 eps=0.0001 max_steps=64 field=32x32 equal_walks_per_pixel=32 seed=1
+
+walks/bkt  tiles    N  uniq   min_pivot   hyb_RMSE   wos_RMSE   ratio   steps(A/C/WoS)
+       64   4x4    24    22    2.34e-01    0.08586    0.19477    2.27x  13.75 / 17.23 / 36.02
+      256   4x4    24    22    2.58e-01    0.08306    0.19477    2.35x  14.25 / 17.23 / 36.02
+     1024   4x4    24    22    2.77e-01    0.07664    0.19477    2.54x  14.37 / 17.23 / 36.02
+      256   8x8   112    55    1.37e-01    0.06073    0.19477    3.21x  11.65 / 12.95 / 36.02
+      256  16x16  480   130    1.43e-01    0.07405    0.19477    2.63x  8.24 / 10.54 / 36.02
+
+Wrote ablation CSV: build/ablation.csv
+
+--- Boundary Zero-Neumann Check (256 walks/bucket, 4x4) ---
+  Mean |dn u| / range(u) [bitten circle] = 0.95733 (20 pts)
+  Mean |dn u| / range(u) [box]           = 1.04481 (32 pts)
+  Mean |dn u| / range(u) [rounded box]   = 0.90880 (16 pts)
+  Mean |dn u| / range(u) [combined]      = 0.98708 (FDM range [0.00979, 1.01632])
+
+--- Gate (256 walks/bucket, 4x4, equal 32 walks/px) ---
+  RMSE ratio (pure WoS / hybrid) = 2.345x  [PASS >= 1.5x]
+
+================================================================================
+2. Window timings, validation off
+================================================================================
+
+export VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json
+./build/helmholtz-wods --frames 3
+./build/helmholtz-wods --res 1080 --walks-c 4 --frames 3
+./build/helmholtz-wods --res 720 --walks-c 1 --frames 3
+
+helmholtz-wods — Walk on Decomposed Subdomains (C++)
+Window: shared empty operator, Pass D phase. tiles 4x4, demo 0. [ ] Dirichlet, WASD moves the box, R resets.
+Error plot: 3 buckets from ablation.csv
+Pass D presenting field image; phase only from here
+passes=A,B,C
+pass-a 0.925 ms
+pass-a-empty 0.204 ms
+Pass B solved 24 interface values, residual 4.08938e-08
+pass-b 0.015 ms (fence)
+RenderDoc: capture the first presented frame (Pass A, then Pass C and Pass D)
+pass-c 194.729 ms
+Pass C field 720x720, present 720x720, nonzero 454210, center (0.056, 0.000)
+  height near bitten circle 0.041
+  height near box 0.024
+  height near rounded box 0.159
+pass-d 0.024 ms
+helmholtz-wods — Walk on Decomposed Subdomains (C++)
+Window: shared empty operator, Pass D phase. tiles 4x4, demo 0. [ ] Dirichlet, WASD moves the box, R resets.
+Error plot: 3 buckets from ablation.csv
+Pass D presenting field image; phase only from here
+passes=A,B,C
+pass-a 0.179 ms
+pass-a-empty 0.031 ms
+Pass B solved 24 interface values, residual 4.08938e-08
+pass-b 0.008 ms (fence)
+RenderDoc: capture the first presented frame (Pass A, then Pass C and Pass D)
+pass-c 102.281 ms
+Pass C field 1080x1080, present 1080x842, nonzero 975970, center (0.052, 0.000)
+  height near bitten circle 0.036
+  height near box 0.026
+  height near rounded box 0.137
+pass-d 0.246 ms
+helmholtz-wods — Walk on Decomposed Subdomains (C++)
+Window: shared empty operator, Pass D phase. tiles 4x4, demo 0. [ ] Dirichlet, WASD moves the box, R resets.
+Error plot: 3 buckets from ablation.csv
+Pass D presenting field image; phase only from here
+passes=A,B,C
+pass-a 0.179 ms
+pass-a-empty 0.033 ms
+Pass B solved 24 interface values, residual 4.08938e-08
+pass-b 0.007 ms (fence)
+RenderDoc: capture the first presented frame (Pass A, then Pass C and Pass D)
+pass-c 11.392 ms
+Pass C field 720x720, present 720x720, nonzero 379572, center (0.077, 0.000)
+  height near bitten circle 0.011
+  height near box 0.016
+  height near rounded box 0.137
+pass-d 0.023 ms
+
+================================================================================
+3. Key log, validation off
+================================================================================
+
+export VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json
+./build/helmholtz-wods
+
+helmholtz-wods — Walk on Decomposed Subdomains (C++)
+Window: shared empty operator, Pass D phase. tiles 4x4, demo 0. [ ] Dirichlet, WASD moves the box, R resets.
+Error plot: 3 buckets from ablation.csv
+Pass D presenting field image; phase only from here
+passes=A,B,C
+pass-a 0.822 ms
+pass-a-empty 0.115 ms
+Pass B solved 24 interface values, residual 4.08938e-08
+pass-b 0.008 ms (fence)
+RenderDoc: capture the first presented frame (Pass A, then Pass C and Pass D)
+pass-c 192.686 ms
+Pass C field 720x720, present 720x720, nonzero 454210, center (0.056, 0.000)
+  height near bitten circle 0.041
+  height near box 0.024
+  height near rounded box 0.159
+pass-d 0.024 ms
+
+Press '[':
+passes=B,C
+Pass B solved 24 interface values, residual 0.000
+pass-b 0.016 ms (fence)
+pass-c 177.792 ms
+Pass C field 720x720, present 720x720, nonzero 454210, center (0.050, 0.000)
+  height near bitten circle 0.037
+  height near box 0.022
+  height near rounded box 0.143
+
+Press ']':
+passes=B,C
+Pass B solved 24 interface values, residual 0.000
+pass-b 0.013 ms (fence)
+pass-c 176.399 ms
+Pass C field 720x720, present 720x720, nonzero 454210, center (0.056, 0.000)
+  height near bitten circle 0.041
+  height near box 0.024
+  height near rounded box 0.159
+
+Press 'D':
+passes=A-local,B,C dirty=8 unique=22
+pass-a 0.800 ms
+Pass B solved 24 interface values, residual 0.000
+pass-b 0.014 ms (fence)
+pass-c 177.204 ms
+Pass C field 720x720, present 720x720, nonzero 454661, center (0.056, 0.000)
+  height near bitten circle 0.041
+  height near box 0.025
+  height near rounded box 0.159
+
+Press 'R':
+passes=A,B,C
+pass-a 0.870 ms
+pass-a-empty 0.125 ms
+Pass B solved 24 interface values, residual 0.000
+pass-b 0.015 ms (fence)
+pass-c 178.733 ms
+Pass C field 720x720, present 720x720, nonzero 454210, center (0.056, 0.000)
+  height near bitten circle 0.041
+  height near box 0.024
+  height near rounded box 0.159
