@@ -6,11 +6,8 @@
 [![Issues][issues-shield]][issues-url]
 [![MIT License][license-shield]][license-url]
 
-
-
-<br />
 <div align="center">
-  <h3 align="center">helmholtz-wods</h3>
+  <h1 align="center">helmholtz-wods</h1>
 
   <p align="center">
     2D Helmholtz wave height in a tank, solved with Walk on Decomposed Subdomains.
