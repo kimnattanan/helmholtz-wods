@@ -34,7 +34,7 @@ struct SdfNode {
 };
 
 layout(std430, binding = 1) readonly buffer SdfNodes {
-    SdfNode nodes[]; // placeholder packing
+    SdfNode nodes[];
 };
 
 layout(std430, binding = 2) buffer Histogram {

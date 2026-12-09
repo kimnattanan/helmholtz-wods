@@ -170,4 +170,23 @@ SceneSdf make_circle_box_scene(float width, float height) {
   };
 }
 
+SceneSdf make_demo_scene(float width, float height) {
+  std::vector<SdfNode> obstacles;
+  obstacles.push_back(SdfNode::box_centered({0.9f, 0.5f}, {0.1f, 0.5f}));
+  obstacles.back().op_with_next = SdfOp::Union;
+  // obstacles.push_back(SdfNode::circle({0.3f, 0.5f}, 0.12f));
+  // obstacles.back().op_with_next = SdfOp::Difference;
+  // obstacles.push_back(SdfNode::circle({0.12f, 0.32f}, 0.2f));
+  // obstacles.back().op_with_next = SdfOp::Union;
+  // obstacles.push_back(SdfNode::box_centered({0.8f, 0.72f}, {0.1f, 0.07f}));
+  // obstacles.back().op_with_next = SdfOp::Union;
+  // obstacles.push_back(SdfNode::rounded_box_centered({0.7f, 0.12f}, {0.08f, 0.05f}, 0.03f));
+  // obstacles.back().op_with_next = SdfOp::Union;
+
+  return SceneSdf{
+    .tank_size = {width, height},
+    .obstacles = obstacles
+  };
+}
+
 }  // namespace hwods

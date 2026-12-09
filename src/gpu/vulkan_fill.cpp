@@ -39,10 +39,14 @@ struct PassDPush {
   float phase;
   float pad;
   uint32_t demo;
+  uint32_t node_count;
+  float tank_size[2];
 };
 
-static_assert(sizeof(PassDPush) == 20, "Pass D push constant must be 20 bytes");
+static_assert(sizeof(PassDPush) == 32, "Pass D push constant must be 32 bytes");
 static_assert(offsetof(PassDPush, demo) == 16, "Pass D demo follows plot_count");
+static_assert(offsetof(PassDPush, node_count) == 20, "Pass D node_count follows demo");
+static_assert(offsetof(PassDPush, tank_size) == 24, "Pass D tank_size is vec2-aligned");
 
 const char* validation_severity(VkDebugUtilsMessageSeverityFlagBitsEXT severity) {
   if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) return "ERROR";
@@ -856,7 +860,8 @@ struct VulkanFillApp::Impl {
   void create_interface_buffer() {
     const std::array<float, 2> tank{1.f, 1.f};
     pass_scene = config.circle_box ? make_circle_box_scene(tank[0], tank[1])
-                                   : make_example_scene(tank[0], tank[1]);
+                                   : config.demo ? make_demo_scene(tank[0], tank[1])
+                                                 : make_example_scene(tank[0], tank[1]);
     rebuild_grid();
     const TileGrid& grid = pass_grid;
 
@@ -1860,7 +1865,7 @@ struct VulkanFillApp::Impl {
     }
 
     load_error_plot();
-    VkDescriptorSetLayoutBinding binding[2]{};
+    VkDescriptorSetLayoutBinding binding[3]{};
     binding[0].binding = 0;
     binding[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     binding[0].descriptorCount = 1;
@@ -1869,9 +1874,13 @@ struct VulkanFillApp::Impl {
     binding[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     binding[1].descriptorCount = 1;
     binding[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    binding[2].binding = 2;
+    binding[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    binding[2].descriptorCount = 1;
+    binding[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutCreateInfo layout_info{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout_info.bindingCount = 2;
+    layout_info.bindingCount = 3;
     layout_info.pBindings = binding;
     if (vkCreateDescriptorSetLayout(device, &layout_info, nullptr, &pass_d_set_layout) !=
         VK_SUCCESS) {
@@ -1963,7 +1972,7 @@ struct VulkanFillApp::Impl {
 
     VkDescriptorPoolSize pool_sizes[2] = {
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2},
     };
     VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool_info.maxSets = 1;
@@ -1983,7 +1992,8 @@ struct VulkanFillApp::Impl {
     VkDescriptorImageInfo field_info{VK_NULL_HANDLE, field_view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo plot_info{error_plot_buffer, 0,
                                     sizeof(float) * 4u * std::max(error_plot_count, 1u)};
-    VkWriteDescriptorSet write[2]{};
+    VkDescriptorBufferInfo node_info{pass_c_nodes, 0, sizeof(PassCSdfNode) * pass_node_count};
+    VkWriteDescriptorSet write[3]{};
     write[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     write[0].dstSet = pass_d_set;
     write[0].dstBinding = 0;
@@ -1996,7 +2006,13 @@ struct VulkanFillApp::Impl {
     write[1].descriptorCount = 1;
     write[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     write[1].pBufferInfo = &plot_info;
-    vkUpdateDescriptorSets(device, 2, write, 0, nullptr);
+    write[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write[2].dstSet = pass_d_set;
+    write[2].dstBinding = 2;
+    write[2].descriptorCount = 1;
+    write[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write[2].pBufferInfo = &node_info;
+    vkUpdateDescriptorSets(device, 3, write, 0, nullptr);
 
     create_pass_d_framebuffers();
     std::cout << "Pass D presenting field image; phase only from here\n";
@@ -2381,6 +2397,9 @@ struct VulkanFillApp::Impl {
     push.phase = std::chrono::duration<float>(elapsed).count();
     push.pad = static_cast<float>(error_plot_count);
     push.demo = config.demo ? 1u : 0u;
+    push.node_count = static_cast<uint32_t>(pass_scene.obstacles.size());
+    push.tank_size[0] = pass_scene.tank_size[0];
+    push.tank_size[1] = pass_scene.tank_size[1];
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass_d_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass_d_pipeline_layout, 0, 1,
